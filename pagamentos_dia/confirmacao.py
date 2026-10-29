@@ -103,6 +103,10 @@ class Entradas:
     #: `{downloadUrl: leitura por IA}` dos anexos escritos à mão que o OCR não
     #: leu (`ia_do_dia`, spec de 19/11/2026). Vazio = IA desligada, como antes.
     leituras_ia: dict = field(default_factory=dict)
+    #: Só a tela nova, ao adiantar boletos (`leitura_do_dia.separar_adiantados`):
+    #: o dia de trabalho. Registro com vencimento DEPOIS dele leva na Obs
+    #: "adiantado — vence DD/MM" (planilha, HTML, tela). None = nada muda.
+    adiantar_de: object = None
 
 
 def _periodo_legivel(periodo) -> str:
@@ -180,6 +184,8 @@ def remontar(entradas: Entradas, ids_nao_confirmados=(), *,
         alterados_na_leitura=entradas.alterados_na_leitura,
         contas_escolhidas=entradas.contas_escolhidas,
         leituras_ia=entradas.leituras_ia)
+    if entradas.adiantar_de is not None:
+        marcar_adiantados(resultado, entradas.adiantar_de)
     if entradas.dividir_boletos:
         resultado = boletos_somados.dividir(resultado, entradas,
                                             titulos_erp=entradas.titulos_erp)
@@ -188,6 +194,26 @@ def remontar(entradas: Entradas, ids_nao_confirmados=(), *,
                                     entradas.parcelas_erp, entradas.overviews,
                                     datas_autorizacao=entradas.datas_autorizacao)
     return resultado
+
+
+def obs_de_adiantado(vencimento: str, dia) -> str:
+    """"adiantado — vence DD/MM" quando o vencimento ISO é depois de `dia`."""
+    import datetime as _dt
+    try:
+        venc = _dt.date.fromisoformat(vencimento or "")
+    except ValueError:
+        return ""
+    return f"adiantado — vence {venc:%d/%m}" if venc > dia else ""
+
+
+def marcar_adiantados(resultado, dia) -> None:
+    """Põe a marca de adiantado na Obs dos registros que vencem depois de
+    `dia` (no lugar: o `Resultado` acabou de ser montado)."""
+    for regs in resultado.contas.values():
+        for r in regs:
+            marca = obs_de_adiantado(r.get("vencimento", ""), dia)
+            if marca and marca not in (r.get("obs") or ""):
+                r["obs"] = f"{marca} · {r['obs']}" if r.get("obs") else marca
 
 
 # --------------------------------------------------------------------------

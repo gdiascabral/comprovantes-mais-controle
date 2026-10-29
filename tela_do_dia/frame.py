@@ -721,19 +721,23 @@ class TelaDoDiaFrame(ttk.Frame):
             return
         hoje = datetime.date.today()
         try:
-            periodo = dc.periodo_da_busca(self.v_ini.get(), self.v_fim.get(),
-                                          self._sugerido, hoje)
+            # ATÉ depois de hoje adianta os boletos dos dias seguintes (dono,
+            # 29/10/2026); o período do dia continua terminando hoje.
+            periodo, adiantar_ate = dc.busca_do_dia(self.v_ini.get(), self.v_fim.get(),
+                                                    self._sugerido, hoje)
         except ValueError as e:
             messagebox.showinfo("Pagamentos do dia", str(e))
             return
         guardada = self._perguntar_se_continua(periodo)
-        self._mostrar_datas(periodo, hoje)
+        self._mostrar_datas(periodo, hoje, adiantar_ate)
         dias = dc.dias_a_lembrar(periodo, hoje)
         if dias:
             dc.gravar_dias_em_aberto(util.pasta_base(), dias)
         self._limpar()
         self._parar.clear()
         self._lendo_marca = True
+        if adiantar_ate:
+            self._log(dc.frase_dos_adiantados(periodo, adiantar_ate))
         self.q.put(("botoes", "disabled"))
         self.q.put(("ocupado", True))
         self.q.put(("status", f"Lendo {periodo.descrever()}..."))
@@ -788,10 +792,11 @@ class TelaDoDiaFrame(ttk.Frame):
         self.worker = self.anx.submeter("Pagamentos do dia — reler lançamentos", self._t_ler,
                                         periodo, True, guardada, dona=self)
 
-    def _mostrar_datas(self, periodo, hoje):
+    def _mostrar_datas(self, periodo, hoje, adiantar_ate=None):
         """Os campos mostram o período que vai ser lido (o invertido sai
-        desvirado; a sugestão de ontem, a de hoje)."""
-        ini, fim = f"{periodo.inicio:%d/%m/%Y}", f"{periodo.fim:%d/%m/%Y}"
+        desvirado; a sugestão de ontem, a de hoje; com adiantados, o ATÉ
+        escolhido continua lá)."""
+        ini, fim = f"{periodo.inicio:%d/%m/%Y}", f"{(adiantar_ate or periodo.fim):%d/%m/%Y}"
         self.v_ini.set(ini)
         self.v_fim.set(fim)
         if (ini, fim) == dc.textos_sugeridos(hoje):
