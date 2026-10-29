@@ -154,6 +154,7 @@ class TelaDoDiaFrame(ttk.Frame):
         # Os pagamentos já lidos de uma busca que caiu nos saldos (04/12/2026):
         # só na memória, sobrevive ao `_limpar` e some quando a busca termina.
         self._guardada = None
+        self._campos_adiantados = (None, None)    # ((DE, ATÉ), dia) escritos ao adiantar
         self._build()
         self.after(150, self._drain)
 
@@ -720,6 +721,10 @@ class TelaDoDiaFrame(ttk.Frame):
         if self.anx.avisar_se_ocupado("os Pagamentos do dia", aba=self):
             return
         hoje = datetime.date.today()
+        if dc.campos_de_outro_dia((self.v_ini.get().strip(), self.v_fim.get().strip()),
+                                  *self._campos_adiantados, hoje):
+            self._log("O período com boletos adiantados era de outro dia: voltei para o de hoje.")
+            self._datas_de_hoje()
         try:
             # ATÉ depois de hoje adianta os boletos dos dias seguintes (dono,
             # 29/10/2026); o período do dia continua terminando hoje.
@@ -797,12 +802,16 @@ class TelaDoDiaFrame(ttk.Frame):
         desvirado; a sugestão de ontem, a de hoje; com adiantados, o ATÉ
         escolhido continua lá)."""
         ini, fim = f"{periodo.inicio:%d/%m/%Y}", f"{(adiantar_ate or periodo.fim):%d/%m/%Y}"
+        # Com adiantados, os campos ficam com o ATÉ no futuro: anotados com o
+        # dia, para o Buscar de amanhã não os usar (`dc.campos_de_outro_dia`).
+        self._campos_adiantados = ((ini, fim), hoje) if adiantar_ate else (None, None)
         self.v_ini.set(ini)
         self.v_fim.set(fim)
         if (ini, fim) == dc.textos_sugeridos(hoje):
             self._sugerido = (ini, fim)
 
     def _datas_de_hoje(self):
+        self._campos_adiantados = (None, None)
         self._sugerido = dc.textos_sugeridos(datetime.date.today())
         self.v_ini.set(self._sugerido[0])
         self.v_fim.set(self._sugerido[1])
@@ -1020,6 +1029,8 @@ class TelaDoDiaFrame(ttk.Frame):
         self._mostrar_nuvem(lido.erro)
         for aviso in lido.avisos:
             self._log(f"[!] {aviso}")
+        for linha in self._sem_ja_agendados(self.conferencia)[1]:
+            self._log(f"[!] fora hoje (responda em Agendados a confirmar): {linha}")
         caminho = ddt.caminho_do_dia(RAIZ_SAIDA, self.periodo.fim)
         try:
             self.dia, self._dia_bloqueado = ddt.ler(caminho, self.periodo.fim), ""
@@ -1031,7 +1042,8 @@ class TelaDoDiaFrame(ttk.Frame):
         for aviso in self.leitura.avisos:
             self._log(f"[!] {aviso}")
         self.mostrar_periodo(
-            dc.periodo_na_tela(self.periodo, datetime.date.today())
+            dc.periodo_na_tela(self.periodo, datetime.date.today(),
+                                getattr(self.leitura, "adiantar_ate", None))
             + (f" · pagamentos lidos às {self.leitura.lida_as} (o que mudou depois não "
                "aparece)" if self.leitura.lida_as else ""))
         self._montar_lista()
@@ -1643,6 +1655,14 @@ class TelaDoDiaFrame(ttk.Frame):
             messagebox.showinfo(titulo, "Este reembolso saiu pela caixa «Reembolso para …» do "
                                         "cartão 2. Para pagá-lo hoje, selecione e use «Incluir "
                                         "mesmo assim»; para mexer em todos, marque a caixa.")
+            return None
+        por = (geracao.so_pela_tela(self.conferencia, self._conferencia_que_vale(),
+                                    ld.pagamento.id) if ld is not None else "")
+        if por == "agendado":
+            messagebox.showinfo(titulo, "Este lançamento já foi agendado em outro dia e "
+                                        "espera resposta. Responda no cartão «Agendados a "
+                                        "confirmar» (Não saiu… para pagar de novo) e busque "
+                                        "de novo.")
             return None
         tem_decisao = ld is not None and ld.pagamento.id in self.conferencia.decisoes
         recusa = passo2.recusa_da_selecao(ld, acao, tem_decisao, recado)
@@ -2341,8 +2361,14 @@ class TelaDoDiaFrame(ttk.Frame):
         return row.label if row is not None else ""
 
     def _conferencia_que_vale(self):
-        """A da nuvem, com os reembolsos tirados quando a caixa está desligada."""
-        return self._sem_reembolsos()[0]
+        """A da nuvem, com os reembolsos tirados quando a caixa está desligada
+        e os lançamentos já agendados em outro dia (`geracao.sem_ja_agendados`)."""
+        return self._sem_ja_agendados(self._sem_reembolsos()[0])[0]
+
+    def _sem_ja_agendados(self, conferencia):
+        if self.lido is None or self.periodo is None:
+            return conferencia, []
+        return geracao.sem_ja_agendados(conferencia, self.lido.pendentes, self.periodo.fim)
 
     def _sem_reembolsos(self, ficam=None):
         """(conferência que vale, quem a caixa tirou). Com a caixa desligada,
