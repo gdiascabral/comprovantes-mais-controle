@@ -310,7 +310,7 @@ class ProvaNaTela:
         # A Caixa depois dos dois: o login dela não disputa a tela com o QR do
         # Inter nem com o 2º login do Sicoob.
         caixa = self._ler_caixa(contas, pasta)
-        self._guardar_para_o_dia(contas, sicoob, inter)
+        self._guardar_para_o_dia(contas, sicoob, inter, caixa)
         return ps.banco_por_linha(contas, sicoob, inter, caixa)
 
     def _ler_caixa(self, contas, pasta) -> dict:
@@ -393,7 +393,7 @@ class ProvaNaTela:
             seg = f"{time.monotonic() - t0:.0f}"
             self.q.put(("log", f"  Inter: {lidas} conta(s) em {seg} s"))
 
-    def _guardar_para_o_dia(self, contas, sicoob, inter):
+    def _guardar_para_o_dia(self, contas, sicoob, inter, caixa=None):
         """Dono, 16/11/2026: o saldo da Prova já fica para o Pagamentos do
         dia (o Buscar não pede o login do Sicoob de novo; o Inter entra na
         coluna do banco). Ver `saldos_para_o_dia`."""
@@ -405,7 +405,7 @@ class ProvaNaTela:
             # 23:52 não vale para o dia seguinte; `guardar` descarta o de outro dia).
             inicio = getattr(self, "_inicio", None) or _agora()
             spd.guardar(RAIZ_SAIDA, inicio.date(), contas, sicoob, inter,
-                        log=lambda m: self.q.put(("log", m)))
+                        log=lambda m: self.q.put(("log", m)), caixa=caixa)
         except Exception as e:                               # noqa: BLE001
             self.q.put(("log", f"[!] o saldo da Prova não ficou para o Pagamentos do dia ({e})"))
 

@@ -52,7 +52,7 @@ from .agendamentos_na_tela import ConferenciaNaTela
 from .autenticar_na_tela import AutenticarNaTela
 from .pf_na_tela import AbaPF
 from .sicoob_na_tela import LeitorSicoob
-from .saldos_para_o_dia import InterNoDia
+from .saldos_para_o_dia import BancosDoDia
 from .valores import brl, de_float, ler_valor_editado
 
 px = widgets.px
@@ -248,9 +248,9 @@ class TelaDoDiaFrame(ttk.Frame):
         # Entrega 4: a hora da leitura do Sicoob e o "Reler Sicoob" no alto do
         # passo 1 (spec). Tudo do Sicoob mora em `sicoob_na_tela`.
         self.sicoob = LeitorSicoob(c1, tela=self)
-        # O Inter do arquivo do dia (Prova de saldos ou Autenticar no banco)
-        # entra na coluna do banco (dono, 16/11/2026).
-        self.inter_do_dia = InterNoDia(log=self._log)
+        # O Inter e a Caixa dos arquivos do dia (Prova de saldos ou Autenticar
+        # no banco) entram na coluna do banco (dono, 16/11 e 30/11/2026).
+        self.inter_do_dia = BancosDoDia(log=self._log)
         self.sicoob.barra.pack(fill="x", pady=px((6, 0)))
         # Prova de saldos: desde 29/10/2026 mora na aba Conciliação (spec da
         # aba); aqui fica só o caminho até ela, ligado pelo app.

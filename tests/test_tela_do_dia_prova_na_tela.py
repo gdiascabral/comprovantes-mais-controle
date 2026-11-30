@@ -478,7 +478,7 @@ def test_erro_inesperado_no_inter_vira_nao_lida_e_a_prova_segue(tmp_path, monkey
     monkeypatch.setattr(m, "_saldo_do_autenticar", lambda *a: None)
     guardado = {}
     monkeypatch.setattr(m.ProvaNaTela, "_guardar_para_o_dia",
-                        lambda self, contas, sicoob, inter: guardado.update(inter))
+                        lambda self, contas, sicoob, inter, caixa=None: guardado.update(inter))
     p = _prova(_tela(tmp_path, _Anx()))
     p._ler_bancos([BETA], tmp_path)
     (leitura,) = guardado.values()
