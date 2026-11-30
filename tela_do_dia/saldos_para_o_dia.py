@@ -14,7 +14,12 @@ existiam —
   não abre o Chrome do Sicoob.
 - Inter: `<pasta do dia>/DD MM - saldos do inter.json` (`autenticar_inter`),
   o que o "Autenticar no banco" grava. O Pagamentos do dia passa a pôr esse
-  saldo na coluna do banco das linhas do Inter (`aplicar_inter`).
+  saldo na coluna do banco das linhas do Inter (`aplicar_lidos`).
+- Caixa (30/11/2026): `<pasta do dia>/DD MM - saldos da caixa.json`, no
+  mesmo formato do Inter, pelo CNPJ da empresa (a régua da Prova).
+
+**Vale o último saldo do banco lido no dia, sem prazo** (dono, 30/11/2026):
+nunca o do ERP, que pode estar sem uma baixa ou um recebimento.
 
 **Leitura que falhou nunca apaga leitura boa** do mesmo dia: a conta que a
 Prova não conseguiu ler fica com o saldo que já estava no arquivo (por
@@ -95,46 +100,86 @@ def ler_inter(arquivo, data: _dt.date) -> dict:
         return {}
 
 
-#: Até quantos minutos o saldo do Inter lido vale na coluna do banco — a
-#: mesma régua da Prova reaproveitando o Autenticar (revisão de dinheiro de
-#: 16/11/2026): o saldo das 08:00 às 16:00, com débitos no meio, faria o
-#: aporte mínimo sair baixo. Mais velho, a linha fica "banco não lido".
-IDADE_MAXIMA_MIN = 120
+def caixa_para_gravar(contas, caixa: dict, data: _dt.date | None = None):
+    """({CNPJ: lido}, {CNPJ: número da conta no ERP}) no formato de
+    `autenticar_inter.gravar_saldos` — só as contas da Caixa lidas."""
+    lidos, numeros = {}, {}
+    for c in contas:
+        if c.banco != ps.CAIXA or c.motivo or not c.documento:
+            continue
+        lido = (caixa or {}).get(c.documento)
+        if lido is None or lido.saldo is None or lido.lido_em is None:
+            continue
+        if data is not None and lido.lido_em.date() != data:
+            continue
+        lidos[c.documento] = SimpleNamespace(saldo=lido.saldo, lido_em=lido.lido_em,
+                                             imagem=lido.imagem, via=VIA_PROVA)
+        numeros[c.documento] = c.numero
+    return lidos, numeros
 
 
-def aplicar_inter(linhas, contas, lidos: dict, agora: _dt.datetime) -> list:
-    """O saldo do Inter lido hoje na coluna do banco das linhas do Inter.
+def caminho_da_caixa(raiz_saida, data: _dt.date) -> Path:
+    from . import dia_de_trabalho as ddt
+    return ddt.pasta_do_dia(raiz_saida, data) / f"{data:%d %m} - saldos da caixa.json"
 
-    `contas`: as `ContaDaProva` do painel (a mesma régua da Prova: linha →
-    login); só entra conta sem motivo e com login. Linha que já tem banco
-    lido (Sicoob) não é tocada; linha sem leitura fica como estava. Número
-    da conta conferida diferente do da linha (os dois preenchidos) não entra;
-    lido há mais de `IDADE_MAXIMA_MIN` vira nota, nunca saldo."""
+
+#: O formato do arquivo da Caixa é o mesmo do Inter (data, contas → saldo,
+#: lido_em, número); só a chave muda (o CNPJ da empresa, em vez do login).
+ler_caixa = ler_inter
+
+
+def _chave(c) -> str:
+    if c.banco == ps.INTER:
+        return ps.chave_inter(c.apelido) if c.apelido else ""
+    if c.banco == ps.CAIXA:
+        return c.documento
+    return ""
+
+
+def aplicar_lidos(linhas, contas, lidos: dict) -> list:
+    """O último saldo do banco lido HOJE na coluna do banco das linhas do
+    Inter e da Caixa.
+
+    Dono, 30/11/2026: "todas as contas têm que usar o último saldo bancário
+    lido do dia, nunca o saldo do ERP — o saldo real é sempre o do banco; no
+    ERP pode estar faltando alguma baixa/recebimento". Por isso NÃO há prazo:
+    a trava de 2 h de 16/11/2026 deixava a linha "banco não lido" e o aporte
+    caía no saldo do sistema. Quem quer o saldo de agora roda a Prova de novo.
+
+    `contas`: as `ContaDaProva` do painel (a mesma régua da Prova); `lidos`:
+    {chave: (saldo, lido_em, número)}, Inter pela `chave_inter(apelido)` e
+    Caixa pelo CNPJ. Linha que já tem banco lido (Sicoob) não é tocada; linha
+    sem leitura fica como estava. Número da conta conferida diferente do da
+    linha (os dois preenchidos) não entra: a linha diz qual foi lida."""
     por_linha = {c.linha: c for c in contas
-                 if c.banco == ps.INTER and not c.motivo and c.apelido}
+                 if c.banco in (ps.INTER, ps.CAIXA) and not c.motivo and _chave(c)}
     saida = []
     for ln in linhas:
         c = por_linha.get(ln.linha)
-        lido = lidos.get(ps.chave_inter(c.apelido)) if c is not None else None
+        lido = lidos.get((c.banco, _chave(c))) if c is not None else None
         if lido is None or ln.banco is not None:
             saida.append(ln)
             continue
         saldo, lido_em, numero = lido
         da_linha = ps.digitos(c.numero).lstrip("0")
         if numero and da_linha and numero != da_linha:
+            nome = ps.NOME_DO_BANCO.get(c.banco, c.banco)
             saida.append(replace(ln, nota_banco=(
-                f"Inter: o saldo lido é da conta {numero}, não da {da_linha} — digite")))
-        elif (agora - lido_em).total_seconds() > IDADE_MAXIMA_MIN * 60:
-            saida.append(replace(ln, nota_banco=(
-                f"Inter lido às {lido_em:%H:%M}, há mais de {IDADE_MAXIMA_MIN // 60} h — "
-                "rode a Prova de saldos de novo ou digite o saldo")))
+                f"{nome}: o saldo lido é da conta {numero}, não da {da_linha} — digite")))
         else:
-            saida.append(replace(ln, banco=saldo, nota_banco=""))
+            saida.append(replace(ln, banco=saldo, nota_banco="",
+                                 banco_lido_em=f"{lido_em:%H:%M}"))
     return saida
 
 
+def aplicar_inter(linhas, contas, lidos: dict) -> list:
+    """Só o Inter (`lidos` pela `chave_inter`). Ver `aplicar_lidos`."""
+    return aplicar_lidos(linhas, contas, {(ps.INTER, k): v for k, v in lidos.items()})
+
+
 # ------------------------------------------------- a Prova grava, a tela lê
-def guardar(raiz_saida, data: _dt.date, contas, sicoob: dict, inter: dict, log=print) -> None:
+def guardar(raiz_saida, data: _dt.date, contas, sicoob: dict, inter: dict, log=print,
+            caixa: dict | None = None) -> None:
     """Chamado pela Prova depois de ler os bancos. Falha ao gravar só vai ao
     Registro: a Prova continua valendo, o Pagamentos do dia lê de novo."""
     from . import autenticar_inter as ai
@@ -156,34 +201,50 @@ def guardar(raiz_saida, data: _dt.date, contas, sicoob: dict, inter: dict, log=p
             ai.gravar_saldos(lidos, ai.caminho_dos_saldos(raiz_saida, data), data, nums)
         except Exception as e:                               # noqa: BLE001
             log(f"[!] não consegui guardar o saldo do Inter para o Pagamentos do dia ({e})")
+    lidos, nums = caixa_para_gravar(contas, caixa or {}, data)
+    if lidos:
+        try:
+            ai.gravar_saldos(lidos, caminho_da_caixa(raiz_saida, data), data, nums)
+        except Exception as e:                               # noqa: BLE001
+            log(f"[!] não consegui guardar o saldo da Caixa para o Pagamentos do dia ({e})")
 
 
-class InterNoDia:
-    """O Inter do arquivo do dia na tela do Pagamentos do dia. O arquivo e o
-    cadastro (linha → login) são relidos quando o Buscar traz outras contas
-    ou quando o arquivo muda no disco (a Prova gravou depois)."""
+class BancosDoDia:
+    """O Inter e a Caixa dos arquivos do dia na tela do Pagamentos do dia. Os
+    arquivos e o cadastro (linha → login/CNPJ) são relidos quando o Buscar
+    traz outras contas ou quando um arquivo muda no disco (a Prova gravou
+    depois)."""
 
     def __init__(self, log=print):
         self.log = log
         self._chave_contas = None
         self.contas = []
-        self._arquivo = None             # (caminho, mtime)
+        self._arquivos = None            # ((caminho, mtime), ...)
         self.lidos = {}
+
+    @staticmethod
+    def _marca(arq):
+        try:
+            return (str(arq), arq.stat().st_mtime_ns)
+        except OSError:
+            return (str(arq), None)
 
     def aplicar(self, linhas, contas_erp, mapping, data: _dt.date):
         from conciliacao.frame import RAIZ_SAIDA
 
         from . import autenticar_inter as ai
+        if data != _dt.date.today():
+            # Saldo do banco é o de AGORA: com o ATÉ noutro dia, o arquivo
+            # daquele dia não entra (revisão de dinheiro, 30/11/2026).
+            return list(linhas)
         chave = self._chave_contas
-        arq = ai.caminho_dos_saldos(RAIZ_SAIDA, data)
-        try:
-            marca = (str(arq), arq.stat().st_mtime_ns)
-        except OSError:
-            marca = (str(arq), None)
-        # O cadastro (login → empresa) é relido também quando o arquivo muda:
-        # um login trocado de empresa no meio do dia não leva o saldo junto.
+        arqs = ((ps.INTER, ai.caminho_dos_saldos(RAIZ_SAIDA, data)),
+                (ps.CAIXA, caminho_da_caixa(RAIZ_SAIDA, data)))
+        marcas = tuple(self._marca(a) for _b, a in arqs)
+        # O cadastro (login/CNPJ → empresa) é relido também quando um arquivo
+        # muda: um login trocado de empresa no meio do dia não leva o saldo junto.
         if (chave is None or chave[0] is not contas_erp or chave[1] is not mapping
-                or marca != self._arquivo):
+                or marcas != self._arquivos):
             self._chave_contas = (contas_erp, mapping)
             try:
                 from baixar_comprovantes import contas_inter
@@ -191,12 +252,15 @@ class InterNoDia:
                 mapa_mc, empresas = pagamentos_frame._carregar_mapas()
                 self.contas = [c for c in ps.contas_da_prova(
                     linhas, contas_erp, mapping, mapa_mc, empresas, contas_inter.carregar())
-                    if c.banco == ps.INTER]
+                    if c.banco in (ps.INTER, ps.CAIXA)]
             except Exception as e:                           # noqa: BLE001
                 self.contas = []
-                self.log(f"[!] Inter: não consegui ler o cadastro de contas ({e}); "
+                self.log(f"[!] Inter/Caixa: não consegui ler o cadastro de contas ({e}); "
                          "o saldo do banco fica digitado.")
-        if marca != self._arquivo:
-            self._arquivo = marca
-            self.lidos = ler_inter(arq, data) if marca[1] is not None else {}
-        return aplicar_inter(linhas, self.contas, self.lidos, _dt.datetime.now())
+        if marcas != self._arquivos:
+            self._arquivos = marcas
+            self.lidos = {}
+            for (banco, arq), (_c, mtime) in zip(arqs, marcas, strict=True):
+                if mtime is not None:
+                    self.lidos.update({(banco, k): v for k, v in ler_inter(arq, data).items()})
+        return aplicar_lidos(linhas, self.contas, self.lidos)

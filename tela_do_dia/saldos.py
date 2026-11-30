@@ -46,6 +46,9 @@ class LinhaSaldo:
     #: as contas digitadas à mão — o "sem o saldo do banco" de sempre. Por
     #: ÚLTIMO e com default: há quem construa a linha por posição.
     nota_banco: str = ""
+    #: Hora em que o banco foi lido (Inter e Caixa, pela Prova): só informa,
+    #: nunca muda a situação. Por ÚLTIMO e com default, como `nota_banco`.
+    banco_lido_em: str = ""
 
     @property
     def sistema_usado(self) -> Decimal | None:
@@ -120,6 +123,8 @@ class LinhaSaldo:
         """A frase inteira da situação e, de cada valor digitado, o original e
         o motivo — o que a célula curta (`celula`) deixa de mostrar."""
         partes = [self.situacao()[1]]
+        if self.banco_lido_em and self.ajuste_banco is None:
+            partes.append(f"banco lido às {self.banco_lido_em}")
         for nome, aj in (("sistema", self.ajuste_sistema), ("banco", self.ajuste_banco)):
             if aj is None:
                 continue
