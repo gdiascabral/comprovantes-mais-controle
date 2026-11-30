@@ -284,3 +284,19 @@ paths:
   a espera. Testes: `tests/test_erp_fila_e_segunda_tentativa.py`.
   **Mudou o `central.py`: copiar no `coletor/mc_central.py` do água e
   energia** (pendente desde esta mudança).
+
+- **A aba que a própria leitura abriu e que congelou é fechada por fora**
+  (30/11/2026). Na Prova de saldos das 11h54 a 1ª leitura dos saldos
+  (`SessaoPelaPagina`) desistiu de uma aba própria que travou carregando
+  ("about:blank", muda no `Runtime.enable`) e a deixou aberta, porque a thread
+  dona estava presa numa chamada a ela; o `connect_over_cdp` da 2ª tentativa
+  esperou por essa aba, a sonda a apontou, ela não voltou em 60 s, e as 30
+  contas saíram "não lidas". Agora `AbaCentral.nova_aba` guarda o `targetId`
+  de cada aba que ELA abriu, `AbaCentral.fechar_por_fora()` a fecha pelo
+  `GET /json/close/<id>` (só 127.0.0.1, de qualquer thread, sem Playwright —
+  `central.fechar_alvo`), e `SessaoPelaPagina._esperar_pronto`, ao desistir
+  com a dona ainda presa, chama isso antes do `fechar(esperar=False)`. Não
+  contradiz "a sonda só pergunta": a sonda continua sem fechar nada, e aqui
+  quem fecha é a dona da aba, só a dela. Testes em
+  `tests/test_erp_sessao_pagina.py` e `tests/test_erp_central_sonda.py`.
+  Mudou o `central.py`: copiar no `coletor/mc_central.py` do água e energia.

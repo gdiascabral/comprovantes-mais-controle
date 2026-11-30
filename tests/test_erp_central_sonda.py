@@ -502,3 +502,41 @@ def test_sessao_pela_pagina_entrega_o_recado_inteiro():
     assert str(e.value) == str(erro)
     assert e.value.__cause__ is erro
     assert any("não responde" in d for d in diags)
+
+
+# ------------------------------------------------ fechar_alvo (30/11/2026)
+
+def test_fechar_alvo_chama_json_close_so_no_chrome_local():
+    from erp import central
+    pedidos = []
+
+    class _R:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *e): return False
+
+    def abrir(url, timeout):
+        pedidos.append(url)
+        return _R()
+
+    assert central.fechar_alvo("http://127.0.0.1:1", "ABC", abrir=abrir)
+    assert pedidos == ["http://127.0.0.1:1/json/close/ABC"]
+    assert not central.fechar_alvo("http://exemplo.com:1", "ABC", abrir=abrir)
+    assert not central.fechar_alvo("http://127.0.0.1:1", "", abrir=abrir)
+    assert len(pedidos) == 1
+
+
+def test_fechar_alvo_nunca_levanta():
+    from erp import central
+
+    def abrir(url, timeout):
+        raise OSError("recusou")
+
+    assert central.fechar_alvo("http://127.0.0.1:1", "ABC", abrir=abrir) is False
+
+
+def test_aba_central_so_fecha_por_fora_a_aba_que_abriu():
+    from erp import central
+    aba = central.AbaCentral.__new__(central.AbaCentral)
+    aba.endereco, aba._alvos, aba.page = "http://127.0.0.1:1", {}, object()
+    assert aba.fechar_por_fora() is False          # aba sem targetId conhecido

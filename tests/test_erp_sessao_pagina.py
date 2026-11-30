@@ -474,3 +474,72 @@ def test_script_que_termina_sem_fechar_fecha_a_aba(tmp_path):
                        timeout=60)
     assert r.returncode == 0, r.stderr
     assert marca.exists(), "a aba ficou aberta depois de o script terminar"
+
+
+# ------------------------------------------- aba presa fechada por fora (30/11/2026)
+
+class _PaginaCongelada(_PaginaFalsa):
+    """A aba que congela carregando: `goto` não volta até ela ser fechada."""
+    def __init__(self):
+        super().__init__(logada=False)
+        self.fechada = threading.Event()
+
+    def goto(self, url, **kw):
+        self.fechada.wait(10)
+        raise RuntimeError("Target closed")
+
+    def wait_for_timeout(self, ms):
+        if self.fechada.is_set():
+            raise RuntimeError("Target closed")
+
+
+class _AbaQueFechaPorFora(_AbaFalsa):
+    def __init__(self, pagina):
+        super().__init__(pagina)
+        self.por_fora = 0
+
+    def fechar_por_fora(self):
+        self.por_fora += 1
+        self.page.fechada.set()
+        return True
+
+
+def test_desistir_da_aba_presa_fecha_a_aba_por_fora(monkeypatch):
+    from erp import sessao_pagina
+    monkeypatch.setattr(sessao_pagina, "_TETO_PRONTO", 0.5)
+    pag = _PaginaCongelada()
+    aba = _AbaQueFechaPorFora(pag)
+    recados = []
+    with pytest.raises(ErpErro):
+        SessaoPelaPagina.do_acesso("principal", fabrica_aba=lambda: aba,
+                                   espera_captura=0.2, diag=recados.append)
+    assert aba.por_fora == 1
+    assert any("a fechei" in r for r in recados)
+    # A dona se solta (a chamada à aba fechada levanta) e sai do `with`.
+    for _ in range(100):
+        if aba.fechou:
+            break
+        threading.Event().wait(0.05)
+    assert aba.fechou
+
+
+def test_aba_sem_fechar_por_fora_desiste_como_antes(monkeypatch):
+    from erp import sessao_pagina
+    monkeypatch.setattr(sessao_pagina, "_TETO_PRONTO", 0.5)
+    pag = _PaginaCongelada()
+    try:
+        with pytest.raises(ErpErro):
+            SessaoPelaPagina.do_acesso("principal", fabrica_aba=lambda: _AbaFalsa(pag),
+                                       espera_captura=0.2)
+    finally:
+        pag.fechada.set()
+
+
+def test_aba_que_ficou_pronta_nao_e_fechada_por_fora():
+    pag = _PaginaFalsa()
+    aba = _AbaQueFechaPorFora(pag)
+    s = SessaoPelaPagina.do_acesso("principal", fabrica_aba=lambda: aba, espera_captura=2.0)
+    try:
+        assert aba.por_fora == 0
+    finally:
+        s.fechar()

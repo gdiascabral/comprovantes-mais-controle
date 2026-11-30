@@ -150,6 +150,9 @@ class SessaoPelaPagina:
         self._fechada = False
         self._erro_inicio: BaseException | None = None
         self._page = None
+        #: A `AbaCentral` (ou dublê) da thread dona: `_esperar_pronto` a fecha
+        #: por fora quando desiste com a dona presa (30/11/2026).
+        self._aba = None
         self._thread = threading.Thread(target=self._laco, daemon=True,
                                         name=f"erp-central-{nome}")
         self._thread.start()
@@ -214,6 +217,8 @@ class SessaoPelaPagina:
         if self._pronto.is_set() and not self._saiu.is_set():
             return
         erro = self._erro_inicio
+        if not self._saiu.is_set():
+            self._fechar_aba_presa()
         # Sem esperar a dona: ela pode estar presa no login principal, e
         # quem chamou não pode pendurar junto (ela sai quando se soltar).
         self.fechar(esperar=False)
@@ -226,6 +231,26 @@ class SessaoPelaPagina:
             raise ErpErro(f"não consegui abrir a aba no Chrome central "
                           f"'{self.nome}': {erro}") from erro
         raise self._recado_sem_tela() from self._erro_navegar
+
+    def _fechar_aba_presa(self) -> None:
+        """A dona ainda não saiu: ela pode estar presa numa chamada à aba que
+        congelou carregando. Em 30/11/2026 essa aba ("about:blank", muda no
+        `Runtime.enable`) ficou aberta depois da desistência, e o
+        `connect_over_cdp` da 2ª tentativa dos saldos esperou por ela até
+        estourar — a Prova de saldos saiu com as 30 contas "não lidas". A aba
+        é DESTA sessão (aberta pela `AbaCentral` dela), então fechá-la pelo
+        `/json/close` não toca em aba de ninguém; e solta a dona, cuja chamada
+        à aba fechada levanta."""
+        fechar = getattr(self._aba, "fechar_por_fora", None)
+        if not callable(fechar):
+            return
+        try:
+            fechou = bool(fechar())
+        except Exception:                       # noqa: BLE001 — cortesia
+            fechou = False
+        self._diag(f"Chrome central '{self.nome}': desisti da aba que não ficou "
+                   f"pronta e {'a fechei' if fechou else 'NÃO consegui fechá-la'} "
+                   "(para não travar a próxima conexão)")
 
     def _ouvir(self, req) -> None:
         """Ouvinte de `page.on("request")`: guarda a autenticação por host.
@@ -360,6 +385,7 @@ class SessaoPelaPagina:
     def _laco(self) -> None:
         try:
             with self._fabrica_aba() as aba:
+                self._aba = aba
                 self._page = aba.page
                 self._page.on("request", self._ouvir)
                 self._preparar()
