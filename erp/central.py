@@ -898,6 +898,36 @@ def conectar(pw, endereco_cdp: str, *, prazo: float = PRAZO_CONEXAO, sondar=None
             raise ChromeSemResposta(endereco_cdp, prazo, alvos, erro_sonda) from e
 
 
+def _alvo_da_pagina(ctx, page) -> str | None:
+    """O `targetId` da aba `page` (na thread dona do Playwright); None se o
+    Chrome não disser — aí só não dá para fechá-la por fora."""
+    try:
+        cdp = ctx.new_cdp_session(page)
+        try:
+            info = cdp.send("Target.getTargetInfo")
+        finally:
+            with contextlib.suppress(Exception):
+                cdp.detach()
+        return str((info or {}).get("targetInfo", {}).get("targetId") or "") or None
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
+def fechar_alvo(endereco_cdp: str, alvo_id: str, *, prazo: float = 5.0,
+                abrir=urllib.request.urlopen) -> bool:
+    """`GET /json/close/<alvo_id>` no Chrome LOCAL. Só para a aba que quem
+    chama abriu (ver `AbaCentral.fechar_por_fora`). Nunca levanta."""
+    p = urllib.parse.urlsplit(endereco_cdp)
+    if p.hostname not in _LOCAIS or not alvo_id:
+        return False
+    try:
+        url = f"{endereco_cdp.rstrip('/')}/json/close/{urllib.parse.quote(alvo_id)}"
+        with abrir(url, timeout=prazo) as r:
+            return 200 <= getattr(r, "status", 200) < 300
+    except Exception:                                   # noqa: BLE001
+        return False
+
+
 class AbaCentral:
     """Uma aba PRÓPRIA no Chrome central, para um robô.
 
@@ -913,7 +943,10 @@ class AbaCentral:
         self._garantir = garantir or garantir_chrome
         self._pw = None
         self.browser = self.ctx = self.page = None
+        self.endereco: str | None = None
         self._minhas: list = []
+        #: O `targetId` de cada aba que ESTA abriu, para `fechar_por_fora`.
+        self._alvos: dict = {}
 
     def __enter__(self):
         if self._pw_externo is not None:
@@ -922,8 +955,8 @@ class AbaCentral:
             from playwright.sync_api import sync_playwright   # tarde: módulo leve
             self._pw = sync_playwright().start()
         try:
-            self.browser = conectar(self._pw, self._garantir(self.acesso),
-                                  acesso=self.acesso)
+            self.endereco = self._garantir(self.acesso)
+            self.browser = conectar(self._pw, self.endereco, acesso=self.acesso)
             self.ctx = self.browser.contexts[0]
             self.page = self.nova_aba()
         except Exception:
@@ -934,7 +967,26 @@ class AbaCentral:
     def nova_aba(self):
         p = self.ctx.new_page()
         self._minhas.append(p)
+        alvo = _alvo_da_pagina(self.ctx, p)
+        if alvo:
+            self._alvos[id(p)] = alvo
         return p
+
+    def fechar_por_fora(self, page=None) -> bool:
+        """Fecha a aba `page` (padrão: a principal) pelo `/json/close` do
+        Chrome — de QUALQUER thread, sem o Playwright.
+
+        Para quando a thread dona está presa numa chamada a uma aba que
+        congelou carregando (30/11/2026: a 1ª leitura dos saldos desistiu da
+        aba "about:blank" e a deixou aberta; o `connect_over_cdp` da 2ª
+        tentativa esperou por ela e a Prova de saldos saiu com as 30 contas
+        "não lidas"). Só fecha aba que ESTA `AbaCentral` abriu — nunca a de
+        outro robô nem a da pessoa. True se o Chrome aceitou."""
+        p = self.page if page is None else page
+        alvo = self._alvos.get(id(p)) if p is not None else None
+        if not alvo or not self.endereco:
+            return False
+        return fechar_alvo(self.endereco, alvo)
 
     def __exit__(self, *exc):
         try:
