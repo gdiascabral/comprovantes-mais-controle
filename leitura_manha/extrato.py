@@ -7,10 +7,10 @@ Linha de extrato ilegível = contada em `ilegiveis`; a conta com qualquer linha
 ilegível não entra no casamento (`leitura.py`), porque a linha que faltou pode
 ser justamente a que decide.
 
-A CONFIRMAR com o 1º extrato real do Sicoob (o Sandbox devolve lorem ipsum em
-todos os campos do extrato, medido em 27/11/2026): o texto do `tipo`, o formato
-do `valor` (sinal, separador) e o da `data`. Até lá, só entram as formas
-abaixo, e o resto cai em `ilegiveis`.
+Sicoob, medido na produção em 03/12/2026 (o Sandbox devolve lorem ipsum): `tipo`
+é CREDITO/DEBITO, `valor` é texto sem sinal ("1000.00"), `data` é
+"2026-11-03T00:00" e o `saldo` também é texto ("1234.56"). O que não tiver uma
+das formas abaixo cai em `ilegiveis`.
 """
 from __future__ import annotations
 
@@ -24,6 +24,9 @@ from tela_do_dia.autenticar import Movimento, data_do_banco
 CENTAVO = Decimal("0.01")
 #: Formas aceitas de valor em TEXTO: "1234.56", "1234,56", "1.234,56", "150".
 _PONTO = re.compile(r"^\d+(\.\d{1,2})?$")
+#: O saldo do Sicoob em produção: ponto e SEMPRE 2 casas. O sinal de menos não foi
+#: visto ainda (nenhuma conta negativa), mas só tem uma leitura possível.
+_SALDO_SICOOB = re.compile(r"-?[0-9]+\.[0-9]{2}")
 _VIRGULA = re.compile(r"^(\d{1,3}(\.\d{3})+|\d+),\d{2}$")
 SAIDA, ENTRADA = "saida", "entrada"
 _TIPOS = {"D": SAIDA, "DEBITO": SAIDA, "DÉBITO": SAIDA,
@@ -82,7 +85,10 @@ def _saldo(corpo, campo: str, banco: str) -> tuple[Decimal | None, str]:
 
 
 def saldo_sicoob(corpo: dict) -> tuple[Decimal | None, str]:
-    """`saldo` do GET /saldo (número). `saldoLimite` não é dinheiro da conta."""
+    """`saldo` do GET /saldo (texto na produção). `saldoLimite` não é dinheiro da conta."""
+    bruto = (corpo or {}).get("saldo")
+    if isinstance(bruto, str) and _SALDO_SICOOB.fullmatch(bruto):
+        corpo = {"saldo": Decimal(bruto)}
     return _saldo(corpo, "saldo", "Sicoob")
 
 

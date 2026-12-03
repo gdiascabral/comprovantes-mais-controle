@@ -12,7 +12,7 @@ from typing import Callable
 
 from pagamento_api.sicoob import USER_AGENT
 
-from .transporte import Ritmo, TokenOAuth, pedir_json
+from .transporte import ErroLeitura, Ritmo, TokenOAuth, pedir_json
 
 SICOOB_PRODUCAO = "https://api.sicoob.com.br/conta-corrente/v4"
 SICOOB_SANDBOX = "https://sandbox.sicoob.com.br/sicoob/sandbox/conta-corrente/v4"
@@ -30,6 +30,12 @@ INTERVALO_TOKEN_INTER = 13.0
 #: Quanto esperar antes da única nova tentativa depois de um 429.
 ESPERA_429_SICOOB = 2.0
 ESPERA_429_INTER = 61.0
+#: Aplicativo recém-criado: a porta da API do Sicoob recusa parte das chamadas com
+#: este 401 enquanto o Client ID se espalha, e a mesma chamada passa em seguida
+#: (medido em 03/12/2026). Só leitura passa por aqui, então repetir é seguro.
+RECUSA_DA_PORTA_SICOOB = "Invalid client id or secret"
+TENTATIVAS_401_SICOOB = 6
+ESPERA_401_SICOOB = 2.0
 
 
 def token_sicoob(sessao, client_id: str, cert) -> TokenOAuth:
@@ -59,11 +65,22 @@ class ContaCorrenteSicoob:
         self._ritmo, self._cert, self._timeout, self._429 = ritmo, cert, timeout, espera_429
 
     def _get(self, caminho: str, params: dict) -> dict:
-        h = {"User-Agent": USER_AGENT, "Authorization": "Bearer " + self._token(),
-             "client_id": self._cid, "Accept": "application/json"}
-        return pedir_json(self._s, "GET", self._base + caminho, ritmo=self._ritmo,
-                          headers=h, params=params, cert=self._cert,
-                          timeout=self._timeout, espera_429=self._429)
+        for tentativa in range(1, TENTATIVAS_401_SICOOB + 1):
+            h = {"User-Agent": USER_AGENT, "Authorization": "Bearer " + self._token(),
+                 "client_id": self._cid, "Accept": "application/json"}
+            try:
+                corpo = pedir_json(self._s, "GET", self._base + caminho, ritmo=self._ritmo,
+                                   headers=h, params=params, cert=self._cert,
+                                   timeout=self._timeout, espera_429=self._429)
+                break
+            except ErroLeitura as e:
+                if (e.status != 401 or RECUSA_DA_PORTA_SICOOB not in e.corpo
+                        or tentativa == TENTATIVAS_401_SICOOB):
+                    raise
+                self._ritmo.esperar(ESPERA_401_SICOOB)
+        # A produção embrulha em {"mensagens", "resultado"}; o Sandbox, não.
+        dentro = corpo.get("resultado")
+        return dentro if isinstance(dentro, dict) else corpo
 
     def saldo(self, numero: int) -> dict:
         return self._get("/saldo", {"numeroContaCorrente": int(numero)})

@@ -150,3 +150,28 @@ def test_extrato_de_uma_janela_guarda_saidas_e_entradas_da_janela():
     assert [m.valor for m in x.movimentos] == [Decimal("10.00"), Decimal("20.00")]
     assert [(m.data, m.valor) for m in x.creditos] == [(date(2026, 11, 24), Decimal("5.00"))]
     assert x.entradas == 1 and x.fora_do_dia == 1
+
+
+@pytest.mark.parametrize("bruto, esperado", [
+    ("1234.56", Decimal("1234.56")), ("0.00", Decimal("0.00")), ("-12.30", Decimal("-12.30")),
+    ("1234,56", None), ("1.234", None), ("161.2", None), ("+1.00", None), ("", None), ("Duis", None),
+])
+def test_saldo_sicoob_de_producao_vem_em_texto(bruto, esperado):
+    """Medido na produção em 03/12/2026: texto, ponto e 2 casas. Outra forma = não lido."""
+    valor, motivo = ex.saldo_sicoob({"saldo": bruto})
+    assert valor == esperado and bool(motivo) == (esperado is None)
+
+
+def test_saldo_inter_continua_so_numero():
+    assert ex.saldo_inter({"disponivel": "1234.56"})[0] is None
+
+
+def test_extrato_sicoob_na_forma_de_producao():
+    x = ex.movimentos_sicoob({"saldoAtual": "1.00", "transacoes": [
+        {"transactionId": "1", "tipo": "DEBITO", "valor": "10.50", "data": "2026-11-26T00:00",
+         "dataLote": "2026-11-26", "descricao": "D", "numeroDocumento": "9", "descInfComplementar": ""},
+        {"transactionId": "2", "tipo": "CREDITO", "valor": "1000.00", "data": "2026-11-26T00:00",
+         "dataLote": "2026-11-26", "descricao": "C", "numeroDocumento": "8", "descInfComplementar": ""},
+    ]}, "CONTA A", ONTEM)
+    assert [m.valor for m in x.movimentos] == [Decimal("10.50")]
+    assert (x.entradas, x.ilegiveis, x.fora_do_dia) == (1, 0, 0)

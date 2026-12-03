@@ -6,7 +6,7 @@ import pytest
 from falsos_leitura_manha import Relogio, Resp, SessaoFalsa
 
 from leitura_manha import bancos as bc
-from leitura_manha.transporte import Ritmo
+from leitura_manha.transporte import ErroLeitura, Ritmo
 from pagamento_api.sicoob import USER_AGENT
 
 
@@ -91,3 +91,49 @@ def test_429_no_token_inter_dorme_61s_antes_da_segunda_tentativa():
     tok = bc.token_inter(s, bc.INTER_PRODUCAO, "CI", "CS", ("c.pem", "k.pem"), ritmo)
     assert tok() == "T"
     assert rel.esperas == [61.0] and len(s.pedidos) == 2
+
+
+RECUSA_DA_PORTA = {"httpCode": "401", "httpMessage": "Unauthorized",
+                   "moreInformation": "Invalid client id or secret."}
+
+
+def _sicoob_com_relogio(*resps):
+    rel = Relogio()
+    s = SessaoFalsa(*resps)
+    return rel, s, bc.ContaCorrenteSicoob(s, bc.SICOOB_PRODUCAO, "CID", lambda: "TOK",
+                                          ritmo=Ritmo(0, relogio=rel, esperar=rel.esperar))
+
+
+def test_sicoob_de_producao_embrulha_em_resultado():
+    _s, c = _sicoob(Resp(200, {"mensagens": [], "resultado": {"saldo": "1234.56"}}),
+                    Resp(200, {"mensagens": [], "resultado": {"transacoes": []}}))
+    assert c.saldo(1) == {"saldo": "1234.56"}
+    assert c.extrato(1, date(2026, 11, 1), date(2026, 11, 2)) == {"transacoes": []}
+
+
+def test_sicoob_resultado_que_nao_e_objeto_nao_e_desembrulhado():
+    corpo = {"mensagens": [{"codigo": "x"}], "resultado": None}
+    _s, c = _sicoob(Resp(200, corpo))
+    assert c.saldo(1) == corpo
+
+
+def test_sicoob_tenta_de_novo_na_recusa_passageira_da_porta():
+    rel, s, c = _sicoob_com_relogio(Resp(401, RECUSA_DA_PORTA), Resp(401, RECUSA_DA_PORTA),
+                                    Resp(200, {"saldo": "1.00"}))
+    assert c.saldo(1) == {"saldo": "1.00"}
+    assert len(s.pedidos) == 3 and rel.esperas == [bc.ESPERA_401_SICOOB] * 2
+
+
+def test_sicoob_desiste_da_recusa_da_porta_depois_do_teto():
+    _rel, s, c = _sicoob_com_relogio(*[Resp(401, RECUSA_DA_PORTA)] * bc.TENTATIVAS_401_SICOOB)
+    with pytest.raises(ErroLeitura) as e:
+        c.saldo(1)
+    assert e.value.status == 401 and len(s.pedidos) == bc.TENTATIVAS_401_SICOOB
+
+
+def test_sicoob_outro_erro_nao_repete():
+    for r in (Resp(401, {"moreInformation": "token expirado"}), Resp(403, RECUSA_DA_PORTA), Resp(500, "x")):
+        _rel, s, c = _sicoob_com_relogio(r)
+        with pytest.raises(ErroLeitura):
+            c.saldo(1)
+        assert len(s.pedidos) == 1
