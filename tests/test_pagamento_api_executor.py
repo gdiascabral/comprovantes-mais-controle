@@ -131,6 +131,45 @@ def test_chave_de_outra_pessoa_nao_confirma(tmp_path):
     assert "pix_confirmar" not in s.chamadas
 
 
+#: CNPJ e CPF fictícios; a máscara do CNPJ é a medida na produção em 03/12/2026.
+CPF = "12345678909"
+
+
+@pytest.mark.parametrize("mostrado,esperado,confere", [
+    (DOC, DOC, True), ("11.222.333/0001-81", DOC, True), (CPF, CPF, True),
+    ("***22333000***", DOC, True), ("**.*22.333/000*-**", DOC, True),
+    ("***456789**", CPF, True), ("***.456.789-**", CPF, True),
+    # um dígito à vista diferente, em qualquer ponta da parte visível
+    ("***32333000***", DOC, False), ("***22333001***", DOC, False), ("***456788**", CPF, False),
+    # os mesmos dígitos fora da posição
+    ("**22333000****", DOC, False), ("****22333000**", DOC, False), ("22333000", DOC, False),
+    # pouco à vista não prova nada
+    ("**************", DOC, False), ("***2233300****", DOC, False), ("***45678***", CPF, False),
+    # tipo de pessoa trocado, vazio, forma desconhecida
+    ("***456789**", DOC, False), ("***22333000***", CPF, False), (DOC, CPF, False),
+    ("", DOC, False), (None, DOC, False), (DOC, "", False), ("", "", False), ("***", "", False),
+    ("XXX22333000XXX", DOC, False), ("***22333000***1", DOC, False), (11222333000181, DOC, False),
+    ("***٢٢333000***", DOC, False),
+])
+def test_documento_confere(mostrado, esperado, confere):
+    assert ex.documento_confere(mostrado, esperado) is confere
+
+
+@pytest.mark.parametrize("doc,mostrado", [(DOC, "***22333000***"), (CPF, "***456789**")])
+def test_pix_com_o_documento_mascarado_do_dono_certo_paga(tmp_path, doc, mostrado):
+    s = Sicoob(**{**PIX_OK, "pix_iniciar": {"endToEndId": "E1", "chave": "a@b.com", "tipo": "EMAIL",
+                                            "proprietario": {"nome": "X", "identificador": mostrado}}})
+    livro = _rodar([_item(1, lt.PIX_CHAVE, doc=doc)], "100.00", s, Erp({"T1": _aberto()}), tmp_path)
+    assert _estados(livro, 1) == [ex.INICIADO, ex.REALIZADO, ex.CONCLUIDO]
+
+
+@pytest.mark.parametrize("mostrado", ["***32333000***", "**************", None])
+def test_pix_com_o_documento_mascarado_que_nao_prova_nao_confirma(tmp_path, mostrado):
+    s = Sicoob(pix_iniciar={"endToEndId": "E1", "proprietario": {"identificador": mostrado}})
+    livro = _rodar([_item(1, lt.PIX_CHAVE)], "100.00", s, Erp({"T1": _aberto()}), tmp_path)
+    assert _estados(livro, 1) == [ex.NAO_PAGO] and "pix_confirmar" not in s.chamadas
+
+
 @pytest.mark.parametrize("titulo,motivo", [
     (None, "ERP não confirmou o título"),
     (ex.Titulo(True, Decimal("100.00"), None), "ERP não confirmou o título"),

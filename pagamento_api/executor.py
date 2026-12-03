@@ -12,6 +12,7 @@ teste passa dublês. Regras da spec de 26/11/2026:
 from __future__ import annotations
 
 import hashlib
+import re
 import unicodedata
 import uuid as _uuid
 from dataclasses import dataclass, field
@@ -86,6 +87,25 @@ def estado_pix(resposta: dict) -> str:
     if e == "NAO_REALIZADO":
         return NAO_PAGO
     return EM_PROCESSAMENTO
+
+
+#: Dígitos que o banco deixa à vista quando mascara o documento do dono da chave:
+#: 8 do CNPJ ("***22333000***", medido na produção em 03/12/2026) e 6 do CPF (o
+#: padrão do Pix, ainda não medido). Com menos que isso não há prova.
+A_VISTA = {14: 8, 11: 6}
+
+
+def documento_confere(mostrado, esperado: str) -> bool:
+    """O documento que o banco mostra é o do cadastro? Inteiro: tem de ser igual.
+    Mascarado com `*`: mesmo tamanho, e cada dígito à vista igual ao da MESMA
+    posição. Qualquer outra forma não confere (o item não é pago)."""
+    if not isinstance(mostrado, str) or len(esperado) not in A_VISTA:
+        return False
+    m = re.sub(r"[./\-\s]", "", mostrado)
+    if not re.fullmatch(r"[0-9*]+", m) or len(m) != len(esperado):
+        return False
+    return (sum(c != "*" for c in m) >= A_VISTA[len(esperado)]
+            and all(a in ("*", b) for a, b in zip(m, esperado)))
 
 
 def ultimos(eventos: list[Evento]) -> dict[int, Evento]:
@@ -215,11 +235,10 @@ class Executor:
     def _pix_chave(self, item):
         ini = self.p.sicoob.pix_iniciar(item.dados)
         e2e = str(ini.get("endToEndId") or "")
-        doc = "".join(ch for ch in str((ini.get("proprietario") or {}).get("identificador") or "")
-                      if ch.isdigit())
+        mostrado = (ini.get("proprietario") or {}).get("identificador")
         if not e2e:
             return self._gravar(item, NAO_PAGO, "banco não devolveu o endToEndId")
-        if not doc or doc != item.documento_esperado:
+        if not documento_confere(mostrado, item.documento_esperado):
             return self._gravar(item, NAO_PAGO, "chave de outra pessoa", e2e)
         self._gravar(item, INICIADO, "", e2e)
         r = self.p.sicoob.pix_confirmar(e2e, item.valor, item.descricao)
