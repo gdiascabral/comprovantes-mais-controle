@@ -57,6 +57,9 @@ regras_boletos.json
 /Pagamentos do dia/
 # Chaves Pix dos avisos "PAGAR PARA": é CPF de gente. Nunca no repo.
 pix_reembolso.json
+# Chave Pix e dados bancários das contas próprias e dos sócios (HTML dos
+# pagamentos). O `*` pega também a cópia que alguém fizer à mão.
+pix_contas*.json*
 # Regras da aba Pagamentos do Dia: nome de fornecedor da empresa, e nome das
 # pessoas cujo pagamento é confirmado numa janela antes de gerar. Mesma razão
 # do pix_reembolso.json — o repositório é público.

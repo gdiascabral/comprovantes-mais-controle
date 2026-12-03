@@ -46,6 +46,7 @@ from typing import NamedTuple
 from . import modelos_html
 from . import nivel
 from . import ocr_boleto
+from . import pix_contas
 from . import regras_pagamento as regras
 from . import relatorio
 
@@ -695,14 +696,12 @@ def qr_do_pix(e: dict, r: dict) -> dict:
 
 
 def movimentos_do_html(movimentos) -> list[dict]:
-    """Os movimentos à mão do dia (aporte que entra na mãe, transferência
-    entre contas, distribuição de lucros) como linhas INFORMATIVAS do HTML
-    geral — item A, 22/10/2026, dono: "não precisa colocar os pix pq tem
-    salvo no banco já, só a informação pra não ficar nenhum pra trás".
+    """Os movimentos do dia (aporte, transferência entre contas, distribuição
+    de lucros) como o HTML os lê: só de, para, tipo e valor. Quem vira linha
+    de pagamento, pedido de aporte ou só informação é `aportes_nas_contas`.
 
-    Só de, para, tipo e valor: nenhuma chave, nada para copiar. Não são
-    `Resultado.contas`, então não entram no total das contas nem na remessa
-    (que lê o `Resultado`). Zero ou negativo fica de fora."""
+    Não são `Resultado.contas`, então não vão para a remessa nem para a
+    planilha (que leem o `Resultado`). Zero ou negativo fica de fora."""
     linhas = []
     for m in movimentos or ():
         valor = m.get("valor")
@@ -716,23 +715,12 @@ def movimentos_do_html(movimentos) -> list[dict]:
 
 AVISO_SEM_CONTA = "conta de origem não está no HTML"
 AVISO_AMBIGUO = "conta de origem ambígua"
-AVISO_DE_FORA = "aporte de fora — não sai de conta do HTML"
-#: Começo (já normalizado) de `tela_do_dia.decisoes.DE_FORA`: o aporte de
-#: sócio ou investidor de fora não sai de conta nenhuma do HTML.
-AVISO_DE_FORA_PREFIXO = "DE FORA"
 
 
 def _chave_conta(nome) -> str:
     """A comparação de nome de conta de sempre (`util.norm_espaco`)."""
     import util
     return util.norm_espaco(str(nome or ""))
-
-
-def e_aporte(tipo) -> bool:
-    """O tipo do movimento é um aporte ("Aporte que entra na mãe",
-    "Aporte (aba Regras)")? Transferência, distribuição e tipo desconhecido
-    da aba Regras não são: só tipo DECLARADO aporte soma."""
-    return relatorio.sem_acento(str(tipo or "")).casefold().strip().startswith("aporte")
 
 
 def _total_em_texto(texto) -> Decimal:
@@ -743,19 +731,47 @@ def _total_em_texto(texto) -> Decimal:
         return Decimal("0.00")
 
 
-def aportes_nas_contas(contas: list[dict], movimentos: list[dict],
-                       rotulo_de=None) -> tuple[list[dict], Decimal, int]:
-    """Põe cada APORTE dentro da lista da conta de onde o dinheiro SAI (`de`).
+#: (começo do tipo do movimento, etiqueta da linha, palavra da descrição,
+#: prefixo do id). O id do aporte é o de antes: a marca PAGO sobrevive.
+_ACOES = (("aporte", "Aporte", "APORTE", "aporte"),
+          ("transf", "Transf.", "TRANSF", "transf"),
+          ("distribui", "Distrib.", "DISTRIBUICAO", "distrib"))
 
-    Pedido do dono (25/11/2026): "inclua os aportes dentro da lista e valor de
-    pgtos da conta". `de` é o rótulo do painel; casa com o nome da conta do HTML
-    (ou com o rótulo dela, `rotulo_de(conta)`) pela comparação de sempre,
-    sem acento nem caixa. A linha soma no total da conta; não tem chave nem
-    Copiar nem nível, e NUNCA entra em `Resultado.contas` (remessa e planilha).
 
-    Devolve (movimentos que ficam só informativos, total somado, quantos). O
-    aporte cuja origem não está no HTML fica na seção informativa, com aviso;
-    transferência e distribuição não mudam."""
+def _acao(tipo):
+    t = relatorio.sem_acento(str(tipo or "")).casefold().strip()
+    return next((a for a in _ACOES if t.startswith(a[0])), None)
+
+
+class Encaixe(NamedTuple):
+    """Onde cada movimento do dia foi parar (`aportes_nas_contas`)."""
+    restam: list       # só informativos, com o aviso do porquê
+    pedidos: list      # aporte de fora: a mensagem para pedir (`pix_contas.pedido`)
+    somado: Decimal    # o que entrou no total das contas
+    quantos: int
+
+
+def aportes_nas_contas(contas: list[dict], movimentos: list[dict], rotulo_de=None,
+                       rotulos=(), cadastro=None) -> Encaixe:
+    """Põe cada aporte, transferência e distribuição como LINHA DE PAGAMENTO da
+    conta de onde o dinheiro SAI (`de`), com chave, valor, descrição e QR.
+
+    Dono, 25/11/2026: "inclua os aportes dentro da lista e valor de pgtos da
+    conta"; 03/12/2026, revogando o "só a informação" de 22/10: "as transf
+    entre contas pode colocar na lista de pagamento de quem vai mandar, já
+    deixei de transferir umas 2x … por não aparecer lá" e "faça a distribuição
+    igual ao aporte". Por isso a conta do painel (`rotulos`) que manda e não
+    tem pagamento no dia GANHA um bloco (`contas` é aumentada no lugar).
+
+    `de` casa com o nome da conta do HTML, depois com o rótulo do painel dela
+    (`rotulo_de(conta)`), pela comparação de sempre; mais de uma = ambíguo,
+    nunca chuta. Aporte de quem não é conta do painel vira pedido. Tipo não
+    declarado na aba Regras e origem que não se acha ficam informativos.
+
+    A linha soma no total da conta, não tem nível e mora na chave PRÓPRIA
+    `aportes`, nunca em `entries`: o "Conferir agendamentos" lê `entries`, e
+    ela absorveria pendência de mesmo valor no banco. Nada disto entra em
+    `Resultado.contas` (remessa e planilha)."""
     por_nome: dict[str, list[dict]] = {}
     por_rotulo: dict[str, list[dict]] = {}
     for c in contas:
@@ -763,43 +779,43 @@ def aportes_nas_contas(contas: list[dict], movimentos: list[dict],
         rot = _chave_conta(rotulo_de(c["nome"])) if rotulo_de else ""
         if rot:
             por_rotulo.setdefault(rot, []).append(c)
-    restam, somado, quantos, vistos = [], Decimal("0.00"), 0, {}
+    do_painel = {_chave_conta(r): str(r) for r in rotulos or () if _chave_conta(r)}
+    restam, pedidos, somado, quantos, vistos = [], [], Decimal("0.00"), 0, {}
     for m in movimentos:
-        if not e_aporte(m["tipo"]):
+        acao = _acao(m["tipo"])
+        if acao is None:
             restam.append(m)
             continue
+        _comeco, etiqueta, palavra, prefixo = acao
         de = _chave_conta(m["de"])
-        if de.startswith(AVISO_DE_FORA_PREFIXO):
-            restam.append(dict(m, aviso=AVISO_DE_FORA))
-            continue
-        # Duas passadas: o nome exato da conta do ERP; só depois o rótulo do
-        # painel. Mais de uma conta na mesma passada = ambíguo, nunca chuta.
         achadas = por_nome.get(de) or por_rotulo.get(de) or []
-        if not achadas:
-            restam.append(dict(m, aviso=AVISO_SEM_CONTA))
-            continue
         if len(achadas) > 1:
             restam.append(dict(m, aviso=AVISO_AMBIGUO))
             continue
+        if not achadas and de in do_painel:
+            nova = {"nome": do_painel[de], "total": "0,00", "vencidos": 0, "entries": []}
+            contas.append(nova)
+            por_nome[de] = achadas = [nova]
+        if not achadas:
+            if prefixo == "aporte":
+                pedidos.append(pix_contas.pedido(m, cadastro))
+            else:
+                restam.append(dict(m, aviso=AVISO_SEM_CONTA))
+            continue
         conta = achadas[0]
-        base = (m["de"], m["para"], m["centavos"])
+        base = (prefixo, m["de"], m["para"], m["centavos"])
         vistos[base] = vistos.get(base, 0) + 1
-        # Chave PRÓPRIA (`aportes`), nunca `entries`: o "Conferir agendamentos"
-        # lê `entries` e um aporte absorveria pendência de mesmo valor no banco.
         conta.setdefault("aportes", []).append({
-            "id": f"aporte:{m['de']}:{m['para']}:{m['centavos']}:{vistos[base]}",
-            "aporte": True, "link": "", "tipo": "Aporte", "vencimento": "",
-            "vencido": False, "dias_vencido": 0, "dados_original": "",
-            "dados_limpo": "", "pix_qr": "", "valor": m["valor"],
-            "centavos": m["centavos"],
-            "descricao": f"Aporte de {m['de']} para {m['para']}",
-            "favorecido": m["para"], "de": m["de"], "status": "",
-            "conferencia": "", "obs": "", "bloqueio": ""})
+            "id": f"{prefixo}:{m['de']}:{m['para']}:{m['centavos']}:{vistos[base]}",
+            "aporte": True, "tipo": etiqueta, "valor": m["valor"],
+            "centavos": m["centavos"], "de": m["de"], "para": m["para"],
+            **pix_contas.dados_da_linha(palavra, m["de"], m["para"], m["centavos"],
+                                        cadastro, limite_da_descricao(conta["nome"]))})
         valor = Decimal(m["centavos"]) / 100
         conta["total"] = reais(_total_em_texto(conta["total"]) + valor).replace("R$ ", "", 1)
         somado += valor
         quantos += 1
-    return restam, somado, quantos
+    return Encaixe(restam, pedidos, somado, quantos)
 
 
 def _palavras_do_nome(nome) -> list[str]:
@@ -979,13 +995,14 @@ def _preencher(modelo: str, valores: dict) -> str:
         lambda m: valores.get(m.group(1), m.group(0)), modelo)
 
 
-def html_geral(contas: list[dict], ini: date, fim: date, movimentos=()) -> str:
-    """`movimentos`: as linhas de `movimentos_do_html` (já prontas)."""
+def html_geral(contas: list[dict], ini: date, fim: date, movimentos=(), pedidos=()) -> str:
+    """`movimentos` e `pedidos`: o `restam` e o `pedidos` de `aportes_nas_contas`."""
     titulo = _br(ini) if ini == fim else f"{_br(ini)} a {_br(fim)}"
     return _preencher(modelos_html.MODELO_GERAL, {
         "TITULO": escapar(titulo),
         "SUB": escapar(SUBTITULO_GERAL),
-        "JSON": json_para_script({"contas": contas, "movimentos": list(movimentos or ())}),
+        "JSON": json_para_script({"contas": contas, "movimentos": list(movimentos or ()),
+                                  "pedidos": list(pedidos or ())}),
         "STORAGE": json_para_script(f"pagamentos_{rotulo_periodo(ini, fim)}"),
     })
 
@@ -1018,12 +1035,18 @@ class Gerados(NamedTuple):
     pf_sem: dict
     tem_logo: bool
     tem_rodape: bool
-    #: Os movimentos do dia que ficaram só informativos (fora de `total`).
+    #: Os movimentos do dia que NÃO viraram linha nem pedido (fora de `total`).
     movimentos: int = 0
     total_movimentos: Decimal = Decimal("0.00")
-    #: Aportes postos na lista da conta de origem; JÁ somam em `total`.
+    #: Aportes, transferências e distribuições postos na lista da conta que
+    #: manda; JÁ somam em `total`.
     aportes_na_conta: int = 0
     total_aportes_na_conta: Decimal = Decimal("0.00")
+    #: Aportes a pedir a quem é de fora (fora de `total`).
+    pedidos: int = 0
+    total_pedidos: Decimal = Decimal("0.00")
+    #: O que falta no `pix_contas.json`, uma frase por conta.
+    faltas_pix: tuple = ()
 
     def registro(self) -> list[str]:
         def caminho(p):
@@ -1038,14 +1061,18 @@ class Gerados(NamedTuple):
             f"{reais(self.total_pf)}  ->  {caminho(self.pessoa_fisica)}",
         ]
         if self.aportes_na_conta:
-            linhas.append(f"  {self.aportes_na_conta} aporte(s) na conta de origem "
-                          f"(somam no total da conta e no total geral; fora da "
-                          f"remessa): {reais(self.total_aportes_na_conta)}")
+            linhas.append(f"  {self.aportes_na_conta} aporte(s), transferência(s) e "
+                          f"distribuição(ões) como pagamento na conta que manda "
+                          f"(somam no total dela e no geral; fora da remessa): "
+                          f"{reais(self.total_aportes_na_conta)}")
+        if self.pedidos:
+            linhas.append(f"  aportes a pedir (de fora; fora do total): {self.pedidos}, "
+                          f"{reais(self.total_pedidos)}")
         if self.movimentos:
-            linhas.append(f"  movimentos do dia só informativos (transferência, "
-                          f"distribuição e aporte sem conta no HTML; fora do total "
-                          f"e da remessa): {self.movimentos}, "
+            linhas.append(f"  [!] movimentos do dia sem conta certa, só informados no HTML "
+                          f"(fora do total e da remessa): {self.movimentos}, "
                           f"{reais(self.total_movimentos)}")
+        linhas.extend(f"  [!] {f}" for f in self.faltas_pix)
         faltas = [f"{n} sem {campo}" for campo, n in self.pf_sem.items() if n]
         if faltas:
             linhas.append("  (pessoa física: " + " · ".join(faltas) + ")")
@@ -1084,29 +1111,34 @@ def ordenar_contas(contas: list[dict], primeiras=()) -> list[dict]:
 
 def gravar(resultado, lancamentos, anexos, pasta, ini: date, fim: date,
            hoje: date | None = None, pastas_extras=(), movimentos=(),
-           primeiras=(), rotulo_de=None) -> Gerados:
+           primeiras=(), rotulo_de=None, rotulos=(), cadastro=None) -> Gerados:
     """Grava os dois HTMLs na `pasta` (a da planilha) e devolve o resumo.
 
     `resultado` é o `Resultado` do passo 2; `lancamentos` e `anexos` são os
     do passo 1. `pastas_extras` diz onde procurar o logotipo e o rodapé
-    (sem ela, só na própria `pasta`). `movimentos`: os movimentos à mão do
-    dia ({de, para, tipo, valor}): os aportes entram na lista e no total da
-    conta de origem (`aportes_nas_contas`; `rotulo_de` dá o rótulo do painel
-    da conta do ERP), o resto fica só informativo (`movimentos_do_html`)."""
+    (sem ela, só na própria `pasta`). `movimentos`: os movimentos do
+    dia ({de, para, tipo, valor}), que viram linha de pagamento da conta que
+    manda ou pedido de aporte (`aportes_nas_contas`; `rotulo_de` dá o rótulo
+    do painel da conta do ERP, `rotulos` são todos os do painel e `cadastro`
+    é o de `pix_contas.carregar`)."""
     hoje = hoje or date.today()
     pasta = Path(pasta)
     pasta.mkdir(parents=True, exist_ok=True)
     periodo = rotulo_periodo(ini, fim)
 
-    contas = ordenar_contas(contas_do_html_geral(resultado, dia=ini), primeiras)
-    movs = movimentos_do_html(movimentos)
-    movs, total_aportes, n_aportes = aportes_nas_contas(contas, movs, rotulo_de)
+    contas = contas_do_html_geral(resultado, dia=ini)
+    movs, pedidos, total_aportes, n_aportes = aportes_nas_contas(
+        contas, movimentos_do_html(movimentos), rotulo_de, rotulos, cadastro)
+    contas = ordenar_contas(contas, primeiras)     # depois: pode haver bloco novo
+    faltas = [f"{e['para']}: {e['aviso_pix']}" for c in contas
+              for e in c.get("aportes", ()) if e["aviso_pix"]]
+    faltas += [f"{p['titulo']}: {p['aviso']}" for p in pedidos if p["aviso"]]
     itens = itens_pessoa_fisica(lancamentos, anexos, vencimento_padrao=fim)
     logo, rodape = ler_extras(pastas_extras or (pasta,))
 
     geral = pasta / f"pagamentos_{periodo}.html"
     pf = pasta / f"pagamentos_pessoa_fisica_lancamento_{periodo}.html"
-    geral.write_text(html_geral(contas, ini, fim, movs), encoding="utf-8")
+    geral.write_text(html_geral(contas, ini, fim, movs, pedidos), encoding="utf-8")
     pf.write_text(html_pessoa_fisica(itens, ini, fim, hoje, logo, rodape),
                   encoding="utf-8")
 
@@ -1127,5 +1159,8 @@ def gravar(resultado, lancamentos, anexos, pasta, ini: date, fim: date,
         tem_logo=bool(logo), tem_rodape=bool(rodape),
         movimentos=len(movs), aportes_na_conta=n_aportes,
         total_aportes_na_conta=total_aportes,
+        pedidos=len(pedidos), faltas_pix=tuple(dict.fromkeys(faltas)),
+        total_pedidos=sum((Decimal(p["centavos"]) / 100 for p in pedidos),
+                          Decimal("0.00")),
         total_movimentos=sum((Decimal(m["centavos"]) / 100 for m in movs),
                              Decimal("0.00")))

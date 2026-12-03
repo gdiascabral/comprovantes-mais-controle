@@ -31,7 +31,7 @@ from conciliacao.workbook import WorkbookError, output_name
 from nuvem import registro, sessao
 from nuvem.pagamentos_do_dia import DiaNaNuvem
 from pagamentos_dia import html_pagamentos, ia_do_dia, leitura_do_dia
-from pagamentos_dia import reembolso, relatorio
+from pagamentos_dia import pix_contas, reembolso, relatorio
 from pagamentos_dia import regras_pagamento as regras_pag
 from pagamentos_dia.pagamentos_frame import _carregar_mapas, _historico
 
@@ -337,14 +337,15 @@ class TelaDoDiaFrame(ttk.Frame):
         ttk.Label(c3, text="Movimentos à mão", style="Secao.TLabel"
                   ).pack(anchor="w", pady=px((12, 0)))
         self._ajuda(c3, "Dinheiro que entra ou sai de uma conta sem ser aporte da aba "
-                        "Regras: o sócio que aporta na mãe, a transferência entre contas, a "
+                        "Regras: o diretor ou sócio que aporta, a transferência entre contas, a "
                         "distribuição de lucros para um sócio. Entram no mínimo e no saldo "
-                        "final, na seção «À MÃO» do Excel e, só como informação, no HTML.")
+                        "final, na seção «À MÃO» do Excel e no HTML: como pagamento da conta "
+                        "que manda ou, vindo de fora, como mensagem pronta para pedir.")
         self.t_mao = self._tabela(c3, self.COLS_MAO, arvore=False, altura=4)
         self.t_mao.bind("<Delete>", lambda _e: self._remover_movimento())
         linha_mao = ttk.Frame(c3)
         linha_mao.pack(fill="x", pady=px((8, 0)))
-        self.b_mao_mae = widgets.Botao(linha_mao, "+ Aporte que entra na mãe", papel="neutro",
+        self.b_mao_mae = widgets.Botao(linha_mao, "+ Aporte de fora", papel="neutro",
                                        state="disabled",
                                        command=lambda: self._novo_movimento(de_fora=True))
         self.b_mao_transf = widgets.Botao(linha_mao, "+ Transferência entre contas",
@@ -1391,11 +1392,12 @@ class TelaDoDiaFrame(ttk.Frame):
         if self.dia is None:
             return
         rotulos = self._rotulos_do_painel
-        titulo = "Aporte que entra na mãe" if de_fora else "Transferência entre contas"
+        titulo = "Aporte de fora" if de_fora else "Transferência entre contas"
         jan, corpo = self._janela(titulo)
         ttk.Label(corpo, wraplength=px(440), justify="left",
                   text=("Dinheiro de fora do painel (sócio ou investidor) que entra numa "
-                        "conta hoje." if de_fora else
+                        "conta hoje. O HTML dos pagamentos traz a mensagem pronta para pedir "
+                        "esse dinheiro." if de_fora else
                         "Dinheiro que sai de uma conta do painel e entra em outra hoje.")
                   ).pack(anchor="w")
         v_origem = tk.StringVar(value=dc.DE_FORA if de_fora else "")
@@ -2417,9 +2419,9 @@ class TelaDoDiaFrame(ttk.Frame):
                 self._log(f"  - fora do HTML (pessoa física): {linha}")
         ini, fim = self.leitura.periodo
         pasta = self._pasta_pagamentos()
-        # Os movimentos do dia vão como linhas só informativas (item A): os
-        # da aba Regras (aportes e transferências definidos no painel) e os à
-        # mão, os mesmos que a tela soma, sem chave nem "Copiar", fora do total.
+        # Os movimentos do dia (os da aba Regras e os à mão, os mesmos que a
+        # tela soma) vão como pagamento da conta que manda, com a chave do
+        # `pix_contas.json`, ou como pedido de aporte (dono, 03/12/2026).
         rotulos = self._rotulos_do_painel
         movimentos = dc.movimentos_do_dia(
             dc.movimentos_validos(self.dia.a_mao, rotulos) if self.dia else (),
@@ -2427,12 +2429,20 @@ class TelaDoDiaFrame(ttk.Frame):
             definidos=self.aportes.definidos_validos if self.aportes else None,
             regras=self.regras, rotulos=rotulos)
         try:
-            primeiras = dc.contas_que_aportam(movimentos, list(resultado.contas),
-                                              self._rotulo_do_painel)
+            cadastro, aviso = pix_contas.carregar()
+            if aviso and movimentos:
+                self._log(f"[!] {aviso}")
+            # Os rótulos entram também: a conta que manda e não tem pagamento
+            # no dia ganha bloco com o nome do painel.
+            no_painel = set(rotulos)
+            primeiras = dc.contas_que_aportam(
+                movimentos, list(dict.fromkeys([*resultado.contas, *rotulos])),
+                lambda c: c if c in no_painel else self._rotulo_do_painel(c))
             gerados = html_pagamentos.gravar(resultado, lancamentos, self.leitura.anexos,
                                              pasta, ini, fim, pastas_extras=(pasta, util.pasta_base()),
                                              movimentos=movimentos, primeiras=primeiras,
-                                             rotulo_de=self._rotulo_que_cobre)
+                                             rotulo_de=self._rotulo_que_cobre, rotulos=rotulos,
+                                             cadastro=cadastro)
         except Exception as e:                              # noqa: BLE001
             self._log(f"[!] HTML dos pagamentos: {e}")
             messagebox.showwarning("HTML dos pagamentos",

@@ -129,6 +129,11 @@ MODELO_GERAL = r'''<!doctype html>
   .movs-resumo a{color:var(--accent);font-weight:600;text-decoration:none;}
   .movs-resumo a:hover{text-decoration:underline;}
   .movs{scroll-margin-top:12px;}
+  .ped-todas{padding:10px 14px;text-align:right;}
+  #pedBody td:last-child{text-align:right;}
+  #pedidos td{word-break:normal;}
+  #pedidos td.valor{white-space:nowrap;}
+  @media (max-width:640px){#pedidos table{table-layout:auto;} #pedidos th,#pedidos td{width:auto !important;padding:8px 6px;font-size:12px;}}
   .venc{font-size:11.5px;white-space:nowrap;}
   .venc.vencido{display:inline-block;background:var(--danger);color:#fff;font-weight:800;font-size:12.5px;padding:4px 7px;border-radius:6px;line-height:1.25;}
   .venc-tag{display:block;font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.03em;}
@@ -205,12 +210,23 @@ MODELO_GERAL = r'''<!doctype html>
       <tbody id="summaryBody"></tbody>
       <tfoot><tr><td><b>Total geral</b></td><td id="grandTotal"><b></b></td><td></td><td id="grandMarked" class="marked-cell"></td></tr></tfoot>
     </table>
+    <div class="movs-resumo" id="pedResumo" hidden><a href="#pedidos" id="pedResumoLink"></a> <span class="marked-cell">(fora do total geral)</span></div>
     <div class="movs-resumo" id="movResumo" hidden><a href="#movimentos" id="movResumoLink"></a> <span class="marked-cell">(fora do total geral)</span></div>
   </div>
 
+  <div class="movs" id="pedidos" hidden>
+    <div class="account-head"><h2>Aportes a pedir</h2><div class="account-total">Total <b id="pedTotal"></b></div></div>
+    <div class="movs-nota">Dinheiro que vem de fora (diretor, sócio ou investidor). O botão copia a mensagem pronta, com valor, chave Pix e dados bancários. Fora do total geral.</div>
+    <table>
+      <thead><tr><th>Conta que recebe</th><th style="width:20%">Quem manda</th><th style="width:18%">Valor</th><th style="width:24%"></th></tr></thead>
+      <tbody id="pedBody"></tbody>
+    </table>
+    <div class="ped-todas"><button class="copybtn" id="pedTodas" type="button" hidden>Copiar todas numa mensagem só</button></div>
+  </div>
+
   <div class="movs" id="movimentos" hidden>
-    <div class="account-head"><h2>Movimentos do dia — já cadastrados no banco</h2><div class="account-total">Total <b id="movTotal"></b></div></div>
-    <div class="movs-nota">Só para nada ficar para trás: não entram no total das contas nem na remessa, e não há o que copiar. Aporte cuja conta de origem está neste HTML aparece na lista dela e soma no total dela.</div>
+    <div class="account-head"><h2>Movimentos do dia sem conta certa</h2><div class="account-total">Total <b id="movTotal"></b></div></div>
+    <div class="movs-nota">Não viraram linha de pagamento: não achei de qual conta sai o dinheiro, ou a aba Regras não diz o tipo. Confira para nada ficar para trás; não entram no total das contas nem na remessa.</div>
     <table>
       <thead><tr><th>De</th><th>Para</th><th style="width:22%">Tipo</th><th style="width:16%">Valor</th></tr></thead>
       <tbody id="movBody"></tbody>
@@ -226,8 +242,8 @@ MODELO_GERAL = r'''<!doctype html>
 <script>
 const DATA = __JSON__;
 const STORAGE_KEY = __STORAGE__;
-// `c.entries` sao os lancamentos; `c.aportes` (25/11/2026) os aportes que SAEM
-// desta conta, em chave propria para a conferencia de agendamentos nao os ler.
+// `c.entries` sao os lancamentos; `c.aportes` (25/11/2026) os aportes,
+// transferencias e distribuicoes (03/12/2026) que SAEM desta conta, em chave propria para a conferencia de agendamentos nao os ler.
 // A tela junta os dois: aporte vai no fim da lista e soma no total da conta.
 DATA.contas.forEach(c => { c.lista = (c.entries || []).concat((c.aportes || []).map(a => Object.assign({aporte: true}, a))); });
 
@@ -351,15 +367,27 @@ function linhaDoAporte(c, e, idx){
   tr.className = 'row-aporte';
   if(checkedState[rowId]) tr.classList.add('row-checked');
   if(excluidosState[rowId]) tr.classList.add('row-excluida');
+  // Sem chave boa no cadastro local: aviso e, se houver, agencia e conta.
+  const copia = e.chave || e.dados_banco || '';
+  const dados = (e.aviso_pix ? `<div class="bloq">${esc(e.aviso_pix)}</div>` : '')
+    + (copia ? `<div class="copy-cell"><span class="code">${esc(copia)}</span><button class="copybtn cp-dado" type="button">Copiar</button></div>` : '')
+    + (e.pix_montado ? `<div class="copy-cell pix-qr"><span class="pix-qr-rot">Pix (QR)</span><span class="code">${esc(e.pix_montado)}</span><button class="copybtn cp-pix" type="button">Copiar Pix</button></div>` : '')
+    + (e.qr_svg ? `<div class="qrbox" title="Clique para tela cheia">${e.qr_svg}</div>` : '');
   tr.innerHTML = `
     <td class="chk-cell"><input type="checkbox" class="row-chk" ${checkedState[rowId] ? 'checked' : ''}></td>
-    <td data-label="Tipo"><span class="tipo-badge tipo-aporte">Aporte</span></td>
+    <td data-label="Tipo"><span class="tipo-badge tipo-aporte">${esc(e.tipo)}</span></td>
     <td data-label="Venc."><span class="venc sem">—</span></td>
-    <td data-label="Dados do pagamento"><div class="no-data-note">Aporte já cadastrado no banco — sem chave Pix, nada para copiar</div></td>
-    <td data-label="Valor"><span class="code valor">${esc(e.valor)}</span></td>
-    <td data-label="Fornecedor"><div class="fav">${esc(e.favorecido)}<span class="pago-badge">PAGO</span></div><div class="status-badge">APORTE</div></td>
-    <td data-label="Descricao"><span class="desc">${esc(e.descricao)}</span></td>
+    <td data-label="Dados do pagamento">${dados}</td>
+    <td data-label="Valor"><div class="copy-cell"><span class="code valor">${esc(e.valor)}</span><button class="copybtn cp-valor" type="button">Copiar</button></div></td>
+    <td data-label="Fornecedor"><div class="fav">${esc(e.favorecido)}<span class="pago-badge">PAGO</span></div><div class="status-badge">${esc(e.para)}</div></td>
+    <td data-label="Descricao"><div class="copy-cell"><span class="desc">${esc(e.descricao)}</span><button class="copybtn cp-desc" type="button">Copiar</button></div></td>
     <td class="acoes-cell"><div class="acoes"><button class="delbtn" type="button" title="Excluir da lista" aria-label="Excluir da lista">&#10005; Excluir</button></div></td>`;
+  [['.cp-dado', copia], ['.cp-pix', e.pix_montado], ['.cp-valor', e.valor], ['.cp-desc', e.descricao]].forEach(([sel, texto]) => {
+    const b = tr.querySelector(sel);
+    if(b) b.addEventListener('click', () => copyText(texto, b));
+  });
+  const qb = tr.querySelector('.qrbox');
+  if(qb) qb.addEventListener('click', () => abrirQr(e.qr_svg, e.favorecido + ' · R$ ' + e.valor));
   const chk = tr.querySelector('.row-chk');
   tr.querySelector('.delbtn').addEventListener('click', () => { excluidosState[rowId] = true; tr.classList.add('row-excluida'); saveExcluidos(); updateSummary(); });
   chk.addEventListener('change', () => { checkedState[rowId] = chk.checked; tr.classList.toggle('row-checked', chk.checked); saveChecked(); updateSummary(); });
@@ -459,8 +487,34 @@ function renderAccounts(){
   });
 
 }
-// Movimentos a mao do dia: linhas so informativas (sem chave, sem Copiar,
-// sem "ja paguei"), com total proprio, fora do total geral das contas.
+// Aporte de fora (diretor, socio, investidor): a mensagem pronta para pedir.
+// O texto vem montado do Python; sem cadastro sai o aviso e nenhum botao.
+function renderPedidos(){
+  const peds = DATA.pedidos || [];
+  if(!peds.length) return;
+  const body = document.getElementById('pedBody');
+  let total = 0;
+  peds.forEach(p => {
+    total += p.centavos;
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${esc(p.titulo)}${p.aviso ? `<div class="bloq">${esc(p.aviso)}</div>` : ''}</td><td>${esc(p.de)}</td><td class="valor">R$ ${reais(p.centavos)}</td><td>${p.mensagem ? '<button class="copybtn" type="button">Copiar mensagem</button>' : ''}</td>`;
+    const b = tr.querySelector('button');
+    if(b) b.addEventListener('click', () => copyText(p.mensagem, b));
+    body.appendChild(tr);
+  });
+  document.getElementById('pedTotal').textContent = 'R$ ' + reais(total);
+  const prontas = peds.filter(p => p.mensagem), todas = document.getElementById('pedTodas');
+  todas.hidden = prontas.length < 2;
+  if(prontas.length < peds.length) todas.textContent = 'Copiar as ' + prontas.length + ' prontas numa mensagem só';
+  todas.addEventListener('click', () => copyText(prontas.map(p => p.mensagem).join('\n\n'), todas));
+  document.getElementById('pedidos').hidden = false;
+  const link = document.getElementById('pedResumoLink');
+  link.textContent = 'Aportes a pedir: ' + peds.length + ' · R$ ' + reais(total) + ' ↓';
+  link.addEventListener('click', ev => { ev.preventDefault(); document.getElementById('pedidos').scrollIntoView({behavior:'smooth', block:'start'}); });
+  document.getElementById('pedResumo').hidden = false;
+}
+// Movimentos do dia que nao viraram linha nem pedido: so informativos (sem
+// chave, sem Copiar), fora do total geral.
 function renderMovimentos(){
   const movs = DATA.movimentos || [];
   if(!movs.length) return;
@@ -486,7 +540,7 @@ document.getElementById('restoreBtn').addEventListener('click', () => {
   document.querySelectorAll('tr.row-excluida').forEach(t => t.classList.remove('row-excluida'));
   updateSummary();
 });
-renderNiveis(); renderSummary(); renderAccounts(); renderMovimentos(); updateSummary();
+renderNiveis(); renderSummary(); renderAccounts(); renderPedidos(); renderMovimentos(); updateSummary();
 </script>
 </body>
 </html>

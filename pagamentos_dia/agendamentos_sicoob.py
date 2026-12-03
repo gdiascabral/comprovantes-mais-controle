@@ -116,7 +116,9 @@ def ler_html(texto: str) -> list[dict]:
     contas = dado.get("contas") if isinstance(dado, dict) else None
     if not isinstance(contas, list):
         raise ValueError(MOTIVO_SEM_DADOS)
-    return contas
+    # Bloco só de aporte/transferência (`aportes`, 03/12/2026): não tem
+    # pagamento a conferir, e abrir a conta no banco por ele seria à toa.
+    return [c for c in contas if not isinstance(c, dict) or c.get("entries") or not c.get("aportes")]
 
 
 # --------------------------------------------------------- conta do Sicoob
