@@ -12,6 +12,7 @@ teste passa dublês. Regras da spec de 26/11/2026:
 from __future__ import annotations
 
 import hashlib
+import re
 import unicodedata
 import uuid as _uuid
 from dataclasses import dataclass, field
@@ -76,16 +77,52 @@ def _sem_acento(t) -> str:
     return unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode().upper()
 
 
-def estado_pix(resposta: dict) -> str:
+def _valor_confere(mostrado, esperado: Decimal) -> bool:
+    """O valor que o banco diz ter pago é o do item? Aceita vírgula ou ponto;
+    ausente não contradiz; ilegível não confere."""
+    if mostrado is None:
+        return True
+    try:
+        return Decimal(str(mostrado).replace(",", ".")) == esperado
+    except ArithmeticError:
+        return False
+
+
+def estado_pix(resposta: dict, valor: Decimal | None = None) -> str:
     """Só NAO_REALIZADO é "não pago". Estado desconhecido ou ausente fica em
     processamento: o robô volta a perguntar, e nada é dado como não pago (o que
     mandaria alguém pagar pelo HTML um Pix que pode ter saído)."""
     e = _sem_acento(resposta.get("estado"))
-    if e == "REALIZADO":
+    # FINALIZADO é o pago da produção (medido em 03/12/2026). Com motivo de rejeição
+    # junto, caso nunca visto, não é prova de que pagou: fica para conferir.
+    if e == "REALIZADO" or (e == "FINALIZADO" and not resposta.get("detalheRejeicao")):
+        # Pago com outro valor não dá baixa pelo valor do item: alguém confere.
+        if valor is not None and not _valor_confere(resposta.get("valor"), valor):
+            return EM_PROCESSAMENTO
         return REALIZADO
     if e == "NAO_REALIZADO":
         return NAO_PAGO
     return EM_PROCESSAMENTO
+
+
+#: Dígitos que o banco deixa à vista quando mascara o documento do dono da chave:
+#: 8 do CNPJ ("***22333000***", medido na produção em 03/12/2026) e 6 do CPF (o
+#: padrão do Pix, ainda não medido). Com menos que isso não há prova.
+A_VISTA = {14: 8, 11: 6}
+DONO_NAO_PROVADO = "o banco não mostrou o bastante do documento do dono da chave"
+
+
+def documento_confere(mostrado, esperado: str) -> bool:
+    """O documento que o banco mostra é o do cadastro? Inteiro: tem de ser igual.
+    Mascarado com `*`: mesmo tamanho, e cada dígito à vista igual ao da MESMA
+    posição. Qualquer outra forma não confere (o item não é pago)."""
+    if not isinstance(mostrado, str) or len(esperado) not in A_VISTA:
+        return False
+    m = re.sub(r"[./\-\s]", "", mostrado)
+    if not re.fullmatch(r"[0-9*]+", m) or len(m) != len(esperado):
+        return False
+    return (sum(c != "*" for c in m) >= A_VISTA[len(esperado)]
+            and all(a in ("*", b) for a, b in zip(m, esperado)))
 
 
 def ultimos(eventos: list[Evento]) -> dict[int, Evento]:
@@ -215,15 +252,19 @@ class Executor:
     def _pix_chave(self, item):
         ini = self.p.sicoob.pix_iniciar(item.dados)
         e2e = str(ini.get("endToEndId") or "")
-        doc = "".join(ch for ch in str((ini.get("proprietario") or {}).get("identificador") or "")
-                      if ch.isdigit())
+        dono = ini.get("proprietario")
+        mostrado = dono.get("identificador") if isinstance(dono, dict) else None
         if not e2e:
             return self._gravar(item, NAO_PAGO, "banco não devolveu o endToEndId")
-        if not doc or doc != item.documento_esperado:
-            return self._gravar(item, NAO_PAGO, "chave de outra pessoa", e2e)
+        if not documento_confere(mostrado, item.documento_esperado):
+            vistos = sum(c.isdigit() for c in str(mostrado or ""))
+            minimo = A_VISTA.get(len(item.documento_esperado))
+            motivo = ("cadastro sem CPF/CNPJ válido do favorecido" if minimo is None
+                      else "chave de outra pessoa" if vistos >= minimo else DONO_NAO_PROVADO)
+            return self._gravar(item, NAO_PAGO, motivo, e2e)
         self._gravar(item, INICIADO, "", e2e)
         r = self.p.sicoob.pix_confirmar(e2e, item.valor, item.descricao)
-        return self._gravar(item, estado_pix(r), str(r.get("detalheRejeicao") or ""), e2e)
+        return self._gravar(item, estado_pix(r, item.valor), str(r.get("detalheRejeicao") or ""), e2e)
 
     def _pix_qr(self, item):
         # O QR não aceita código nosso: sem o endToEndId da resposta, uma queda
@@ -231,7 +272,7 @@ class Executor:
         self._gravar(item, INICIADO, "qrcode")
         r = self.p.sicoob.pix_qrcode(item.dados, item.valor, item.documento_esperado)
         e2e = str(r.get("endToEndId") or "")
-        est = estado_pix(r)
+        est = estado_pix(r, item.valor)
         if est == NAO_PAGO and not e2e:
             est = EM_PROCESSAMENTO      # "não realizado" sem código para conferir: olhar o banco
         return self._gravar(item, est, str(r.get("detalheRejeicao") or "") if e2e else CONFERIR, e2e)
@@ -289,10 +330,15 @@ class Executor:
         gravado. Nunca paga de novo, e nunca conclui "não pago" sem o banco dizer."""
         try:
             if item.tipo in (lt.PIX_CHAVE, lt.PIX_QR) and chave:
-                est = estado_pix(self.p.sicoob.pix_consultar(chave))
+                r = self.p.sicoob.pix_consultar(chave)
+                est = estado_pix(r, item.valor)
                 if est == NAO_PAGO:
                     return self._gravar(item, NAO_PAGO, "o banco diz não realizado", chave)
-                return self._gravar(item, est, "" if est == REALIZADO else CONFERIR, chave)
+                if est == REALIZADO:
+                    return self._gravar(item, est, "", chave)
+                outro = ("" if _valor_confere(r.get("valor"), item.valor)
+                         else f"o banco mostra outro valor: {r.get('valor')!r}")
+                return self._gravar(item, est, _junto(CONFERIR, str(r.get("detalheRejeicao") or ""), outro), chave)
             if item.tipo == lt.BOLETO and chave:
                 est = estado_boleto(self.p.sicoob.boleto_comprovante(chave))
                 return self._gravar(item, est, "" if est == REALIZADO else CONFERIR, chave)
@@ -351,7 +397,7 @@ class Executor:
             if not chave:
                 return None
             r = self.p.sicoob.pix_consultar(chave)
-            return r if estado_pix(r) == REALIZADO else None
+            return r if estado_pix(r, item.valor) == REALIZADO else None
         if item.tipo == lt.CONVENIO:
             return cp.ler_bruto(self.p.pasta, item, "convenio")
         return None

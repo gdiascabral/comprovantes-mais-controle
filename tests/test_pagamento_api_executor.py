@@ -131,6 +131,45 @@ def test_chave_de_outra_pessoa_nao_confirma(tmp_path):
     assert "pix_confirmar" not in s.chamadas
 
 
+#: CNPJ e CPF fictícios; a máscara do CNPJ é a medida na produção em 03/12/2026.
+CPF = "12345678909"
+
+
+@pytest.mark.parametrize("mostrado,esperado,confere", [
+    (DOC, DOC, True), ("11.222.333/0001-81", DOC, True), (CPF, CPF, True),
+    ("***22333000***", DOC, True), ("**.*22.333/000*-**", DOC, True),
+    ("***456789**", CPF, True), ("***.456.789-**", CPF, True),
+    # um dígito à vista diferente, em qualquer ponta da parte visível
+    ("***32333000***", DOC, False), ("***22333001***", DOC, False), ("***456788**", CPF, False),
+    # os mesmos dígitos fora da posição
+    ("**22333000****", DOC, False), ("****22333000**", DOC, False), ("22333000", DOC, False),
+    # pouco à vista não prova nada
+    ("**************", DOC, False), ("***2233300****", DOC, False), ("***45678***", CPF, False),
+    # tipo de pessoa trocado, vazio, forma desconhecida
+    ("***456789**", DOC, False), ("***22333000***", CPF, False), (DOC, CPF, False),
+    ("", DOC, False), (None, DOC, False), (DOC, "", False), ("", "", False), ("***", "", False),
+    ("XXX22333000XXX", DOC, False), ("***22333000***1", DOC, False), (11222333000181, DOC, False),
+    ("***٢٢333000***", DOC, False),
+])
+def test_documento_confere(mostrado, esperado, confere):
+    assert ex.documento_confere(mostrado, esperado) is confere
+
+
+@pytest.mark.parametrize("doc,mostrado", [(DOC, "***22333000***"), (CPF, "***456789**")])
+def test_pix_com_o_documento_mascarado_do_dono_certo_paga(tmp_path, doc, mostrado):
+    s = Sicoob(**{**PIX_OK, "pix_iniciar": {"endToEndId": "E1", "chave": "a@b.com", "tipo": "EMAIL",
+                                            "proprietario": {"nome": "X", "identificador": mostrado}}})
+    livro = _rodar([_item(1, lt.PIX_CHAVE, doc=doc)], "100.00", s, Erp({"T1": _aberto()}), tmp_path)
+    assert _estados(livro, 1) == [ex.INICIADO, ex.REALIZADO, ex.CONCLUIDO]
+
+
+@pytest.mark.parametrize("mostrado", ["***32333000***", "**************", None])
+def test_pix_com_o_documento_mascarado_que_nao_prova_nao_confirma(tmp_path, mostrado):
+    s = Sicoob(pix_iniciar={"endToEndId": "E1", "proprietario": {"identificador": mostrado}})
+    livro = _rodar([_item(1, lt.PIX_CHAVE)], "100.00", s, Erp({"T1": _aberto()}), tmp_path)
+    assert _estados(livro, 1) == [ex.NAO_PAGO] and "pix_confirmar" not in s.chamadas
+
+
 @pytest.mark.parametrize("titulo,motivo", [
     (None, "ERP não confirmou o título"),
     (ex.Titulo(True, Decimal("100.00"), None), "ERP não confirmou o título"),
@@ -192,7 +231,52 @@ def test_pix_com_estado_acentuado_do_sandbox_e_nao_pago(tmp_path):
     assert _estados(livro, 1)[-1] == ex.NAO_PAGO
 
 
-@pytest.mark.parametrize("resposta", [{}, {"estado": "AGENDADO"}, {"estado": None}])
+def test_finalizado_e_o_pago_da_producao(tmp_path):
+    """A documentação diz REALIZADO; o primeiro Pix real (03/12/2026) respondeu
+    EM_PROCESSAMENTO na confirmação e FINALIZADO na consulta, com o débito no extrato."""
+    erp = Erp({"T1": _aberto()})
+    livro = Livro()
+    livro.gravar(ex.Evento(1, ex.INICIADO, "", "E1"))
+    s = Sicoob(pix_consultar={"estado": "FINALIZADO", "valor": "100.00"})
+    _rodar([_item(1, lt.PIX_CHAVE)], "100.00", s, erp, tmp_path, livro)
+    assert _estados(livro, 1) == [ex.INICIADO, ex.REALIZADO, ex.CONCLUIDO]
+    assert "pix_confirmar" not in s.chamadas
+
+
+@pytest.mark.parametrize("valor", ["99.99", "1.00", "x", 0])
+def test_pix_pago_com_outro_valor_nao_da_baixa(tmp_path, valor):
+    erp, livro = Erp({"T1": _aberto()}), Livro()
+    livro.gravar(ex.Evento(1, ex.INICIADO, "", "E1"))
+    s = Sicoob(pix_consultar={"estado": "FINALIZADO", "valor": valor})
+    _rodar([_item(1, lt.PIX_CHAVE)], "100.00", s, erp, tmp_path, livro)
+    assert _estados(livro, 1)[-1] == ex.EM_PROCESSAMENTO
+    assert ex.CONFERIR in livro.lista[-1].detalhe and "valor" in livro.lista[-1].detalhe
+    assert erp.anexos == [] and erp.baixas == [] and "pix_confirmar" not in s.chamadas
+
+
+@pytest.mark.parametrize("valor", ["100.00", "100,00", 100, 100.0, None])
+def test_pix_pago_no_valor_certo_em_qualquer_formato(valor):
+    assert ex.estado_pix({"estado": "FINALIZADO", "valor": valor}, Decimal("100.00")) == ex.REALIZADO
+
+
+def test_motivo_da_rejeicao_nao_se_perde_na_retomada(tmp_path):
+    livro = Livro()
+    livro.gravar(ex.Evento(1, ex.INICIADO, "", "E1"))
+    s = Sicoob(pix_consultar={"estado": "FINALIZADO", "detalheRejeicao": "conta encerrada"})
+    _rodar([_item(1, lt.PIX_CHAVE)], "100.00", s, Erp({"T1": _aberto()}), tmp_path, livro)
+    assert _estados(livro, 1)[-1] == ex.EM_PROCESSAMENTO and "conta encerrada" in livro.lista[-1].detalhe
+
+
+@pytest.mark.parametrize("proprietario", [{"identificador": "***223330****"}, None, "texto", ["lista"], {}, {"identificador": "***"}])
+def test_dono_que_o_banco_nao_mostrou_nao_e_pago_e_nao_vira_outra_pessoa(tmp_path, proprietario):
+    s = Sicoob(pix_iniciar={"endToEndId": "E1", "proprietario": proprietario})
+    livro = _rodar([_item(1, lt.PIX_CHAVE)], "100.00", s, Erp({"T1": _aberto()}), tmp_path)
+    assert _estados(livro, 1) == [ex.NAO_PAGO] and "pix_confirmar" not in s.chamadas
+    assert livro.lista[-1].detalhe == ex.DONO_NAO_PROVADO
+
+
+@pytest.mark.parametrize("resposta", [{}, {"estado": "AGENDADO"}, {"estado": None},
+                                      {"estado": "FINALIZADO", "detalheRejeicao": "x"}])
 def test_estado_desconhecido_do_pix_nao_vira_nao_pago(resposta):
     assert ex.estado_pix(resposta) == ex.EM_PROCESSAMENTO
 
@@ -374,7 +458,7 @@ def test_erp_que_levanta_antes_de_pagar_nao_derruba_o_lote(tmp_path):
 def test_banco_sem_documento_do_dono_da_chave_nao_confirma(tmp_path):
     s = Sicoob(pix_iniciar={"endToEndId": "E1", "proprietario": {}})
     livro = _rodar([_item(1, lt.PIX_CHAVE, doc="")], "100.00", s, Erp({"T1": _aberto()}), tmp_path)
-    assert livro.lista[-1].detalhe == "chave de outra pessoa" and "pix_confirmar" not in s.chamadas
+    assert livro.lista[-1].detalhe.startswith("cadastro sem") and "pix_confirmar" not in s.chamadas
 
 
 # Re-revisão da Task 5 (rodada 2): anexo/baixa só com o ERP respondendo.

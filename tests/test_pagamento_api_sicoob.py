@@ -47,6 +47,8 @@ def test_confirmar_pix_leva_valor_com_virgula_e_descricao():
     _cliente(s).pix_confirmar("E1", Decimal("1234.5"), "OBRA X NF 1")
     corpo = json.loads(s.pedidos[0][2]["data"])
     assert corpo["valor"] == "1234,50" and corpo["descricao"] == "OBRA X NF 1"
+    # MANUAL é Pix por agência e conta: com endToEndId a produção recusa (400, 03/12/2026).
+    assert corpo["meioIniciacao"] == "CHAVE" and corpo["endToEndId"] == "E1"
 
 
 def test_pagar_boleto_leva_a_chave_de_idempotencia_e_a_conta():

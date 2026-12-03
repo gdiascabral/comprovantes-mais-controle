@@ -122,7 +122,7 @@ class Sicoob:
 
     def pix_confirmar(self, e2e: str, valor: Decimal, descricao: str) -> dict:
         corpo = {"endToEndId": e2e, "valor": f"{Decimal(valor):.2f}".replace(".", ","),
-                 "descricao": descricao, "repeticao": False, "meioIniciacao": "MANUAL"}
+                 "descricao": descricao, "repeticao": False, "meioIniciacao": "CHAVE"}
         self._vez_do_pix()
         return _com(self._chamar("POST", self._a.pix + "/pagamentos/confirmacao", corpo=corpo),
                     "estado", "confirmação do Pix sem estado")

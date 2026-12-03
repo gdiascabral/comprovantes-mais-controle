@@ -25,6 +25,7 @@ paths:
 
 - Depois de INICIADO, só o banco dizendo NAO_REALIZADO (Pix) vira NAO_PAGO. Todo o resto fica EM_PROCESSAMENTO ("conferir no banco"), conta no total e é consultado a cada rodada. Pagar nunca se repete às cegas.
 - A chave do pagamento vai para o livro ANTES da chamada que paga. Gravar sem a linha voltar levanta `NaoGravou`.
+- Pix pago é REALIZADO (documentação) ou FINALIZADO (o que a produção respondeu em 03/12/2026, com o débito provado no extrato). A confirmação responde EM_PROCESSAMENTO; quem diz que pagou é a consulta.
 - Boleto só é pago com comprovante EFETIVADO, PAGO ou REALIZADO.
 - Anexo e baixa só com o ERP respondendo, e nunca baixa em título fechado.
 - A soma do que saiu nunca passa do total aprovado.
@@ -59,7 +60,8 @@ Achadas na revisão final do branch (27/11/2026); neste plano o robô só roda c
 - **O HTML e a remessa não enxergam o robô.** Item que chegou a INICIADO e não terminou em CONCLUIDO (ou em NAO_PAGO dito pelo banco) tem de sair do HTML/remessa do dia seguinte — senão alguém paga à mão o que o banco ainda vai liquidar. E o robô tem de continuar consultando os EM_PROCESSAMENTO de lotes passados (hoje só lê os de hoje).
 - **Conta de débito do Pix e do convênio.** Esses pedidos não levam a conta: sai da conta da credencial. Neste plano o executor recusa Pix/convênio de conta diferente de `Portas.conta_da_credencial`; no plano 3, um cliente (token + certificado) por conta, ou `origem` no pedido, conforme o Sicoob responder.
 - **Reconhecer o anexo do próprio robô.** Título que o robô pagou e já está baixado ou com comprovante vira `ALERTA_DOBRO` em FALTA_ANEXAR (não conclui). Inclui o caso de uma rodada que anexou e caiu antes de gravar: o adaptador do ERP do plano 3 deve dizer se o anexo é o PDF do robô (o nome é único) para concluir sozinho.
-- **Confirmar com o Sicoob na fase 2:** valor do Pix com vírgula ("1,99") × ponto no QR; se `origem` é obrigatória no confirmar; se o DICT devolve o CPF da pessoa física inteiro (mascarado, todo Pix de PF cai em "chave de outra pessoa"); o significado de `transacao` no convênio (hoje um número único por pagamento) e o vocabulário da situação do comprovante (EFETIVADO/PAGO/REALIZADO).
+- **Confirmar com o Sicoob na fase 2:** valor do Pix no QR com ponto (na chave, com vírgula, sem `origem` e com `meioIniciacao` CHAVE: medido em 03/12/2026); como o DICT mascara o CPF (o CNPJ vem `***` + 8 dígitos + `***`, medido em 03/12/2026, e `documento_confere` compara posição a posição; para o CPF vale o padrão do Pix, 6 à vista, ainda não medido — com menos, o item não é pago); o significado de `transacao` no convênio (hoje um número único por pagamento) e o vocabulário da situação do comprovante (EFETIVADO/PAGO/REALIZADO).
+- **Antes da produção:** o CNPJ mascarado prova poucos dígitos de verdade (o meio do número). Quando a própria chave é um CNPJ ou CPF, exigir que seja igual ao do cadastro, e avaliar o nome do dono como segunda prova. No boleto o documento do beneficiário ainda é comparado inteiro: medir como ele vem antes de afrouxar.
 - **Pix a 1 requisição por segundo:** o cliente espera entre chamadas de Pix (`Sicoob._vez_do_pix`). Um 429 no confirmar ainda fica EM_PROCESSAMENTO, que é o lado seguro.
 - **Um erro de nuvem num lote derruba a rodada inteira** (`LeituraCortada`, recusa do INICIADO, robô parado): falha fechada, os outros lotes esperam a próxima rodada.
 - **O mesmo código em lotes diferentes** (boleto, convênio, QR) é recusado no banco (`conferir_item`), como o título: é a cobrança duplicada do ERP.
