@@ -231,7 +231,28 @@ def test_pix_com_estado_acentuado_do_sandbox_e_nao_pago(tmp_path):
     assert _estados(livro, 1)[-1] == ex.NAO_PAGO
 
 
-@pytest.mark.parametrize("resposta", [{}, {"estado": "AGENDADO"}, {"estado": None}])
+def test_finalizado_e_o_pago_da_producao(tmp_path):
+    """A documentação diz REALIZADO; o primeiro Pix real (03/12/2026) respondeu
+    EM_PROCESSAMENTO na confirmação e FINALIZADO na consulta, com o débito no extrato."""
+    erp = Erp({"T1": _aberto()})
+    livro = Livro()
+    livro.gravar(ex.Evento(1, ex.INICIADO, "", "E1"))
+    s = Sicoob(pix_consultar={"estado": "FINALIZADO", "valor": "1.00"})
+    _rodar([_item(1, lt.PIX_CHAVE)], "100.00", s, erp, tmp_path, livro)
+    assert _estados(livro, 1) == [ex.INICIADO, ex.REALIZADO, ex.CONCLUIDO]
+    assert "pix_confirmar" not in s.chamadas
+
+
+@pytest.mark.parametrize("proprietario", [None, "texto", ["lista"], {}, {"identificador": "***"}])
+def test_dono_que_o_banco_nao_mostrou_nao_e_pago_e_nao_vira_outra_pessoa(tmp_path, proprietario):
+    s = Sicoob(pix_iniciar={"endToEndId": "E1", "proprietario": proprietario})
+    livro = _rodar([_item(1, lt.PIX_CHAVE)], "100.00", s, Erp({"T1": _aberto()}), tmp_path)
+    assert _estados(livro, 1) == [ex.NAO_PAGO] and "pix_confirmar" not in s.chamadas
+    assert livro.lista[-1].detalhe == ex.DONO_NAO_PROVADO
+
+
+@pytest.mark.parametrize("resposta", [{}, {"estado": "AGENDADO"}, {"estado": None},
+                                      {"estado": "FINALIZADO", "detalheRejeicao": "x"}])
 def test_estado_desconhecido_do_pix_nao_vira_nao_pago(resposta):
     assert ex.estado_pix(resposta) == ex.EM_PROCESSAMENTO
 
@@ -413,7 +434,7 @@ def test_erp_que_levanta_antes_de_pagar_nao_derruba_o_lote(tmp_path):
 def test_banco_sem_documento_do_dono_da_chave_nao_confirma(tmp_path):
     s = Sicoob(pix_iniciar={"endToEndId": "E1", "proprietario": {}})
     livro = _rodar([_item(1, lt.PIX_CHAVE, doc="")], "100.00", s, Erp({"T1": _aberto()}), tmp_path)
-    assert livro.lista[-1].detalhe == "chave de outra pessoa" and "pix_confirmar" not in s.chamadas
+    assert livro.lista[-1].detalhe == ex.DONO_NAO_PROVADO and "pix_confirmar" not in s.chamadas
 
 
 # Re-revisão da Task 5 (rodada 2): anexo/baixa só com o ERP respondendo.

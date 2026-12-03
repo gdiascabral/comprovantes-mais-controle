@@ -82,7 +82,9 @@ def estado_pix(resposta: dict) -> str:
     processamento: o robô volta a perguntar, e nada é dado como não pago (o que
     mandaria alguém pagar pelo HTML um Pix que pode ter saído)."""
     e = _sem_acento(resposta.get("estado"))
-    if e == "REALIZADO":
+    # FINALIZADO é o pago da produção (medido em 03/12/2026). Com motivo de rejeição
+    # junto, caso nunca visto, não é prova de que pagou: fica para conferir.
+    if e == "REALIZADO" or (e == "FINALIZADO" and not resposta.get("detalheRejeicao")):
         return REALIZADO
     if e == "NAO_REALIZADO":
         return NAO_PAGO
@@ -93,6 +95,7 @@ def estado_pix(resposta: dict) -> str:
 #: 8 do CNPJ ("***22333000***", medido na produção em 03/12/2026) e 6 do CPF (o
 #: padrão do Pix, ainda não medido). Com menos que isso não há prova.
 A_VISTA = {14: 8, 11: 6}
+DONO_NAO_PROVADO = "o banco não mostrou o bastante do documento do dono da chave"
 
 
 def documento_confere(mostrado, esperado: str) -> bool:
@@ -235,11 +238,14 @@ class Executor:
     def _pix_chave(self, item):
         ini = self.p.sicoob.pix_iniciar(item.dados)
         e2e = str(ini.get("endToEndId") or "")
-        mostrado = (ini.get("proprietario") or {}).get("identificador")
+        dono = ini.get("proprietario")
+        mostrado = dono.get("identificador") if isinstance(dono, dict) else None
         if not e2e:
             return self._gravar(item, NAO_PAGO, "banco não devolveu o endToEndId")
         if not documento_confere(mostrado, item.documento_esperado):
-            return self._gravar(item, NAO_PAGO, "chave de outra pessoa", e2e)
+            vistos = sum(c.isdigit() for c in str(mostrado or ""))
+            motivo = "chave de outra pessoa" if vistos >= min(A_VISTA.values()) else DONO_NAO_PROVADO
+            return self._gravar(item, NAO_PAGO, motivo, e2e)
         self._gravar(item, INICIADO, "", e2e)
         r = self.p.sicoob.pix_confirmar(e2e, item.valor, item.descricao)
         return self._gravar(item, estado_pix(r), str(r.get("detalheRejeicao") or ""), e2e)
