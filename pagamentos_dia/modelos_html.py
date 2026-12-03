@@ -523,7 +523,7 @@ function renderPedidos(){
     if(prontas.length < 2) return;
     const b = document.createElement('button');
     b.className = 'copybtn'; b.type = 'button';
-    b.textContent = (quem.length === 1 && prontas.length === peds.length) ? 'Copiar todas numa mensagem só' : 'Copiar as ' + prontas.length + ' de: ' + de;
+    b.textContent = (quem.length === 1 && prontas.length === peds.length) ? 'Copiar todas numa mensagem só' : 'Copiar as ' + prontas.length + ' juntas (' + de + ')';
     b.addEventListener('click', () => copyText(prontas.map(p => p.mensagem).join('\n\n'), b));
     todas.appendChild(b); todas.hidden = false;
   });
