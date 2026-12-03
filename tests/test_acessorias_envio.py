@@ -37,16 +37,24 @@ MES, ANO = 7, 2026
 # -------------------------------------------------------------- página falsa
 
 class _Pedido:
-    def __init__(self, method, headers):
+    def __init__(self, method, headers, corpo=None):
         self.method = method
         self.headers = headers or {}
+        self.post_data_buffer = corpo
 
 
 class Resposta:
-    def __init__(self, url, status=200, method="POST", headers=None):
+    def __init__(self, url, status=200, method="POST", headers=None,
+                 corpo=None, dados=None):
         self.url = url
         self.status = status
-        self.request = _Pedido(method, headers)
+        self.request = _Pedido(method, headers, corpo)
+        self.dados = dados
+
+    def json(self):
+        if self.dados is None:
+            raise ValueError("não é JSON")
+        return self.dados
 
     @property
     def ok(self):
@@ -168,8 +176,11 @@ def test_o_clique_acontece_dentro_da_espera_pela_resposta(zip_):
     _cliente(pagina).criar_solicitacao("10", "Assunto", "Corpo", zip_)
 
     ordem = pagina.chamadas
-    entra = ordem.index(("espera", "entra"))
     clique = ordem.index(("click", cfg.SEL_SALVAR))
+    # A espera do ENVIO é a última aberta antes do clique; a do departamento
+    # vem antes dela.
+    entra = clique - 1
+    assert ordem[entra] == ("espera", "entra")
     respondeu = ordem.index(("espera", "respondeu"))
     assert entra < clique < respondeu
     # Nenhuma navegação entre o clique e a resposta: é ela que cancela o envio.
@@ -205,6 +216,62 @@ def test_botao_que_nao_existe_nao_se_disfarca_de_envio_duvidoso(zip_):
 ])
 def test_qual_resposta_e_a_do_envio(resposta, e_o_envio):
     assert portal._e_o_envio(resposta) is e_o_envio
+
+
+# --------------------------------------- a tela do portal de dezembro/2026
+
+MULTIPART = {"content-type": "multipart/form-data; boundary=x"}
+CONSULTA = Resposta(
+    URL.rsplit("/", 1)[0] + cfg.CAMINHO_ENVIO, headers=MULTIPART,
+    corpo=b'--x\r\nContent-Disposition: form-data; name="tipoReq"\r\n\r\nGDpto\r\n',
+    dados={"status": "sucesso", "json": []})
+
+
+def _envio(dados, corpo=b'--x\r\nContent-Disposition: form-data; name="SolDpto"\r\n\r\n2'):
+    return Resposta(URL.rsplit("/", 1)[0] + cfg.CAMINHO_ENVIO,
+                    headers=MULTIPART, corpo=corpo, dados=dados)
+
+
+def test_consulta_do_departamento_nao_e_a_resposta_do_envio(zip_):
+    """Escolher o departamento faz um POST para o MESMO endereço do envio. Só
+    com ele na rede, o envio não pode ser dado como respondido: o `goto` da
+    conferência cancelaria o upload."""
+    pagina = Pagina(respostas=[CONSULTA])
+    with pytest.raises(EnvioNaoConfirmado, match="não respondeu"):
+        _cliente(pagina).criar_solicitacao("10", "Assunto", "x", zip_)
+
+
+def test_resposta_do_envio_vale_depois_da_consulta(zip_):
+    pagina = Pagina(respostas=[CONSULTA,
+                               _envio({"status": "sucesso", "SolID": 77})])
+    _cliente(pagina).criar_solicitacao("10", "Assunto", "x", zip_)
+    assert ("click", cfg.SEL_SALVAR) in pagina.chamadas
+
+
+def test_corpo_grande_sem_leitura_continua_sendo_envio():
+    """O navegador pode não devolver o corpo de um upload."""
+    assert portal._e_o_envio(_envio({}, corpo=None)) is True
+
+
+def test_portal_que_recusa_o_envio_diz_o_motivo(zip_):
+    pagina = Pagina(respostas=[
+        CONSULTA, _envio({"status": "erro", "titulo": "Impossível salvar",
+                          "mensagem": "Anexo inválido"})])
+    with pytest.raises(EnvioNaoConfirmado, match="Anexo inválido"):
+        _cliente(pagina).criar_solicitacao("10", "Assunto", "x", zip_)
+
+
+@pytest.mark.parametrize("texto", [
+    "Conciliações Julho/2026 - EMPRESA [77]@Fulano - DEPTO14/09/2026 10:00:00 - Nova",
+    "Conciliações Julho/2026 - EMPRESA [77]\n@Fulano - DEPTO\n14/09/2026 10:00:00 - Nova",
+])
+def test_lista_le_o_assunto_com_e_sem_quebra_de_linha(texto):
+    """Cartão em aba escondida devolve `innerText` sem quebra: o assunto vinha
+    colado no resto, e nem a conferência nem a trava de repetida o achavam."""
+    pagina = Pagina(leituras=([{"id": "77", "texto": texto}],))
+    s = _cliente(pagina).procurar("10", "Conciliações Julho/2026 - EMPRESA")
+    assert s is not None
+    assert (s.id, s.data, s.situacao) == ("77", "14/09/2026", "Nova")
 
 
 # ------------------------------------------------------------ a conferência
