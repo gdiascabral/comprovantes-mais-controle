@@ -237,13 +237,37 @@ def test_finalizado_e_o_pago_da_producao(tmp_path):
     erp = Erp({"T1": _aberto()})
     livro = Livro()
     livro.gravar(ex.Evento(1, ex.INICIADO, "", "E1"))
-    s = Sicoob(pix_consultar={"estado": "FINALIZADO", "valor": "1.00"})
+    s = Sicoob(pix_consultar={"estado": "FINALIZADO", "valor": "100.00"})
     _rodar([_item(1, lt.PIX_CHAVE)], "100.00", s, erp, tmp_path, livro)
     assert _estados(livro, 1) == [ex.INICIADO, ex.REALIZADO, ex.CONCLUIDO]
     assert "pix_confirmar" not in s.chamadas
 
 
-@pytest.mark.parametrize("proprietario", [None, "texto", ["lista"], {}, {"identificador": "***"}])
+@pytest.mark.parametrize("valor", ["99.99", "1.00", "x", 0])
+def test_pix_pago_com_outro_valor_nao_da_baixa(tmp_path, valor):
+    erp, livro = Erp({"T1": _aberto()}), Livro()
+    livro.gravar(ex.Evento(1, ex.INICIADO, "", "E1"))
+    s = Sicoob(pix_consultar={"estado": "FINALIZADO", "valor": valor})
+    _rodar([_item(1, lt.PIX_CHAVE)], "100.00", s, erp, tmp_path, livro)
+    assert _estados(livro, 1)[-1] == ex.EM_PROCESSAMENTO
+    assert ex.CONFERIR in livro.lista[-1].detalhe and "valor" in livro.lista[-1].detalhe
+    assert erp.anexos == [] and erp.baixas == [] and "pix_confirmar" not in s.chamadas
+
+
+@pytest.mark.parametrize("valor", ["100.00", "100,00", 100, 100.0, None])
+def test_pix_pago_no_valor_certo_em_qualquer_formato(valor):
+    assert ex.estado_pix({"estado": "FINALIZADO", "valor": valor}, Decimal("100.00")) == ex.REALIZADO
+
+
+def test_motivo_da_rejeicao_nao_se_perde_na_retomada(tmp_path):
+    livro = Livro()
+    livro.gravar(ex.Evento(1, ex.INICIADO, "", "E1"))
+    s = Sicoob(pix_consultar={"estado": "FINALIZADO", "detalheRejeicao": "conta encerrada"})
+    _rodar([_item(1, lt.PIX_CHAVE)], "100.00", s, Erp({"T1": _aberto()}), tmp_path, livro)
+    assert _estados(livro, 1)[-1] == ex.EM_PROCESSAMENTO and "conta encerrada" in livro.lista[-1].detalhe
+
+
+@pytest.mark.parametrize("proprietario", [{"identificador": "***223330****"}, None, "texto", ["lista"], {}, {"identificador": "***"}])
 def test_dono_que_o_banco_nao_mostrou_nao_e_pago_e_nao_vira_outra_pessoa(tmp_path, proprietario):
     s = Sicoob(pix_iniciar={"endToEndId": "E1", "proprietario": proprietario})
     livro = _rodar([_item(1, lt.PIX_CHAVE)], "100.00", s, Erp({"T1": _aberto()}), tmp_path)
@@ -434,7 +458,7 @@ def test_erp_que_levanta_antes_de_pagar_nao_derruba_o_lote(tmp_path):
 def test_banco_sem_documento_do_dono_da_chave_nao_confirma(tmp_path):
     s = Sicoob(pix_iniciar={"endToEndId": "E1", "proprietario": {}})
     livro = _rodar([_item(1, lt.PIX_CHAVE, doc="")], "100.00", s, Erp({"T1": _aberto()}), tmp_path)
-    assert livro.lista[-1].detalhe == ex.DONO_NAO_PROVADO and "pix_confirmar" not in s.chamadas
+    assert livro.lista[-1].detalhe.startswith("cadastro sem") and "pix_confirmar" not in s.chamadas
 
 
 # Re-revisão da Task 5 (rodada 2): anexo/baixa só com o ERP respondendo.
