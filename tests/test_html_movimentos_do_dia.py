@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Os movimentos à mão do dia no HTML dos pagamentos (item A, 22/10/2026).
+"""Os movimentos do dia no HTML dos pagamentos (item A, 22/10/2026).
 
-Dono: "não precisa colocar os pix pq tem salvo no banco já, só a informação
-pra não ficar nenhum pra trás". Linhas INFORMATIVAS: de → para, tipo e valor,
-sem chave, sem "Copiar", fora do total das contas e fora da remessa.
+Desde 03/12/2026 o movimento com conta certa vira pagamento ou pedido
+(`test_html_aportes_na_conta.py`); aqui fica o que sobra INFORMATIVO: de →
+para, tipo e valor, sem chave, sem "Copiar", fora do total e da remessa.
 Tudo fictício (o repositório é público)."""
 from decimal import Decimal
 
@@ -35,15 +35,16 @@ def test_movimentos_do_html_ignoram_zero_e_negativo():
                                   dict(MOVS[0], valor=Decimal("-1"))]) == []
 
 
-def test_movimentos_entram_no_html_e_nao_no_total_das_contas(tmp_path):
+def test_movimento_sem_conta_certa_fica_informado_e_fora_do_total(tmp_path):
+    movs = [dict(m, de="CONTA QUE NAO EXISTE") for m in MOVS[1:]]
     sem = _gravar(tmp_path / "sem")
-    com = _gravar(tmp_path / "com", movimentos=MOVS)
+    com = _gravar(tmp_path / "com", movimentos=movs)
     dados = _json(_ler(com.geral), "DATA")
-    assert [m["tipo"] for m in dados["movimentos"]] == [m["tipo"] for m in MOVS]
+    assert [m["tipo"] for m in dados["movimentos"]] == [m["tipo"] for m in movs]
     assert dados["contas"] == _json(_ler(sem.geral), "DATA")["contas"]
     assert com.total == sem.total and com.linhas == sem.linhas
-    assert com.movimentos == 3 and com.total_movimentos == Decimal("400.30")
-    assert any("movimentos do dia" in linha and "R$ 400,30" in linha
+    assert com.movimentos == 2 and com.total_movimentos == Decimal("0.30")
+    assert any("movimentos do dia" in linha and "R$ 0,30" in linha
                for linha in com.registro())
 
 
@@ -55,7 +56,7 @@ def test_sem_movimentos_a_lista_vem_vazia_e_o_registro_nao_fala_dela(tmp_path):
 
 def test_o_modelo_tem_a_secao_informativa_sem_copiar():
     m = modelos_html.MODELO_GERAL
-    assert "Movimentos do dia — já cadastrados no banco" in m
+    assert "Movimentos do dia sem conta certa" in m
     inicio = m.index("function renderMovimentos")
     fim = m.index("\n}\n", inicio)
     corpo = m[inicio:fim]

@@ -105,12 +105,12 @@ def test_o_resumo_tem_o_link_para_os_movimentos():
     assert "movResumo" in corpo and "Movimentos do dia:" in corpo
 
 
-def test_movimentos_continuam_fora_do_total_geral(tmp_path):
+def test_aporte_de_fora_continua_fora_do_total_geral(tmp_path):
     movs = [{"de": "de fora", "para": "CONTA ALFA - SICOOB",
              "tipo": "Aporte que entra na mãe", "valor": Decimal("400.00")}]
     sem = _gravar(tmp_path / "sem")
     com = _gravar(tmp_path / "com", movimentos=movs)
-    assert com.total == sem.total and com.total_movimentos == Decimal("400.00")
+    assert com.total == sem.total and com.total_pedidos == Decimal("400.00")
 
 
 # ------------------------------------------------ vencidos no topo (09/11/2026)

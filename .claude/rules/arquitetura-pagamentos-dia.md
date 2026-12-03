@@ -808,38 +808,48 @@ paths:
   sem o Copiar do boleto/Pix, com o motivo "já pago — não pagar de novo"
   (copiar o dado de quem já pagou é pagar em dobro); o travessão (U+2014) do
   status "ATENÇÃO — motivo" sai da frase do motivo.
-  **Movimentos do dia** (item A, 22/10/2026; só pela tela "Pagamentos do
-  dia"): `gravar(movimentos=)` recebe os movimentos do dia (os da aba
-  Regras — aporte, transferência — e os à mão: aporte que entra na mãe,
-  transferência entre contas, distribuição de lucros; quem junta e tira os
-  repetidos é `tela_do_dia/decisoes.movimentos_do_dia`) e
-  `movimentos_do_html` os põe em `DATA.movimentos`, numa seção própria
-  "Movimentos do dia — já cadastrados no banco": de → para, tipo e valor,
-  SEM chave, sem "Copiar" nem "já paguei" (dono: "não precisa colocar os pix
-  pq tem salvo no banco já, só a informação pra não ficar nenhum pra trás").
-  Total próprio (`Gerados.total_movimentos`), fora do `total` das contas e
-  do total geral da página; não são `Resultado.contas`, então não chegam à
-  remessa. Sem movimentos, a seção fica escondida.
-  **Desde 25/11/2026 o APORTE sai desta seção** (dono: "inclua os aportes
-  dentro da lista e valor de pgtos da conta"): `aportes_nas_contas` põe cada
-  movimento de tipo "Aporte…" como linha (`aporte: true`, id `aporte:<de>:<para>:
-  <centavos>:<n>`, sem chave, sem Copiar, sem nível) na chave PRÓPRIA
-  `conta["aportes"]` — nunca em `entries`, que o "Conferir agendamentos" lê (e
-  `agendamentos_sicoob` ainda ignora entrada com `aporte`); o modelo JS junta as
-  duas (`c.lista`). Casa com `de` em duas passadas por `util.norm_espaco`: nome
-  exato da conta do ERP, depois rótulo do painel (`gravar(rotulo_de=)`, na tela
-  `_rotulo_que_cobre`); rótulo de mais de uma conta = "conta de origem
-  ambígua". Soma no total da conta e no geral (`Gerados.total`,
-  `aportes_na_conta`). Fica fora dos três níveis, da remessa e da planilha. Só
-  tipo DECLARADO aporte soma (`decisoes._tipo_da_regra`: tipo desconhecido vira
-  `TIPO_OUTRO_REGRAS`, informativo). `de` que não casa continua aqui com o aviso
-  "conta de origem não está no HTML"; o aporte de fora (`DE_FORA`) com "aporte
-  de fora — não sai de conta do HTML". Transferência e distribuição não
-  mudaram. O HTML de pessoa física não recebe movimentos.
+  **Aporte, transferência e distribuição são PAGAMENTO da conta que manda**
+  (dono, 03/12/2026, revogando o "só a informação, sem os pix" de 22/10: ele
+  deixou de transferir duas vezes porque a transferência só aparecia num
+  quadro à parte; só pela tela "Pagamentos do dia"). `gravar(movimentos=)`
+  recebe os movimentos do dia (os da aba Regras e os à mão; quem junta e tira
+  os repetidos é `tela_do_dia/decisoes.movimentos_do_dia`) e
+  `aportes_nas_contas` devolve um `Encaixe` com três destinos. (1) **Linha na
+  conta que manda** (`de`): chave, valor, descrição ("APORTE|TRANSF|
+  DISTRIBUICAO <de> PARA <para>"), QR, caixa de pago e Excluir. A conta do
+  painel que não tem pagamento no dia GANHA um bloco (`gravar(rotulos=)`).
+  (2) **"Aportes a pedir"** (`DATA.pedidos`): aporte de quem não é conta do
+  painel (diretor, sócio), com a mensagem de WhatsApp pronta e "Copiar
+  todas"; fora do total. (3) **Só informado** (`DATA.movimentos`, "sem conta
+  certa"), com aviso: origem ambígua ou desconhecida, ou tipo não declarado
+  na aba Regras (`TIPO_OUTRO_REGRAS`) — nunca some.
+  `de` casa em duas passadas por `util.norm_espaco`: nome exato da conta do
+  ERP, depois rótulo do painel (`rotulo_de=`, na tela `_rotulo_que_cobre`). A
+  linha soma no total da conta e no geral (`Gerados.aportes_na_conta`), não
+  tem nível e mora na chave PRÓPRIA `conta["aportes"]`, nunca em `entries`
+  (que o "Conferir agendamentos" e o `pagamento_api.lote` leem); o bloco que
+  só tem aporte nem volta em `agendamentos_sicoob.ler_html`. Não é
+  `Resultado.contas`: não vai à remessa nem à planilha. O id
+  (`aporte|transf|distrib:<de>:<para>:<centavos>:<n>`) é estável, para a marca
+  PAGO sobreviver a gerar de novo. O HTML de pessoa física não os recebe.
+  **As chaves moram no `pix_contas.json`** ao lado do exe (`pix_contas.py`),
+  fora do repositório. Casamento EXATO de nome; nome em dois registros não
+  escolhe; chave que não confere (letra O por zero, caractere de outro
+  alfabeto, DV) nunca vira Copiar nem QR: sai agência e conta, com aviso. Sem
+  arquivo ou sem cadastro a linha sai igual, com o aviso na linha e no
+  Registro. Testes: `tests/test_html_aportes_na_conta.py`.
+  **Revisão de dinheiro (03/12/2026)**: `dado_para_colar` reconhece a chave
+  aleatória ANTES de contar algarismos (1 em 100 tem 10, 11 ou 14 e saía só
+  com eles, em toda linha Pix); distribuição à mão de par que a aba Regras já
+  define é só informada ("em dobro"); aporte que a Regras diz sair de conta
+  nossa (`propria`) e cuja conta não se acha nunca vira pedido; lançamento do
+  ERP de mesmo valor para quem recebe avisa na linha (`_ja_no_erp`); valor
+  mudado depois de marcado pago avisa (`marcaDeOutroValor`); "Copiar todas" é
+  por quem manda; arquivo do dia ilegível pergunta antes de gerar.
   **A seção vem logo DEPOIS do quadro-resumo, antes das contas** (dono,
   23/10/2026: no fim da página ele não a achou e pensou que os aportes não
-  tinham vindo), e o resumo ganha a linha "Movimentos do dia: N · R$ total ↓"
-  (`movResumo`), com link para ela e "(fora do total geral)" ao lado.
+  tinham vindo), como a dos pedidos, e o resumo ganha as linhas "Aportes a
+  pedir" (`pedResumo`) e "Movimentos do dia: N · R$ total ↓" (`movResumo`), com link para ela e "(fora do total geral)" ao lado.
   **Coluna VENC.** (dono, 23/10/2026, "já havia solicitado"): cada linha das
   contas leva o vencimento do lançamento, entre TIPO e DADOS. A data é a de
   `relatorio.data_do_item` (o `plannedDate`, o mesmo campo que filtra o

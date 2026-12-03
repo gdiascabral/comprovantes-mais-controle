@@ -617,14 +617,15 @@ contas: lance no banco; não é aporte", no Registro sem o "[!]" — também
 com destino em subconta (o tipo é olhado antes da subconta).
 
 O HTML dos pagamentos leva TODOS os movimentos definidos do dia que não são
-pagamento de conta como linhas só informativas (`decisoes.movimentos_do_dia`
+pagamento de conta: desde 03/12/2026, como pagamento da conta que manda ou
+pedido de aporte, com a chave do `pix_contas.json` (`decisoes.movimentos_do_dia`
 → `html_pagamentos.gravar(movimentos=)`; ver `arquitetura-pagamentos-dia.md`):
 os aportes, transferências e distribuições da aba Regras (`definidos_validos`,
 os mesmos do painel e do Excel, tipo pela regra — revisão geral de
 22/10/2026, achado 1: a transferência e o composto do print ficavam fora) e
 os à mão válidos, sem repetir: à mão com o mesmo de, para e valor de uma
 linha da Regras sai (o "de fora" repete a regra cujo aportador não é conta
-do painel). A seção fica logo depois do quadro-resumo, com uma linha
+do painel). As seções ficam logo depois do quadro-resumo, com uma linha
 no resumo que leva até ela (dono, 23/10/2026).
 
 **A tela não pula ao editar** (dono, 28/10/2026: "sempre que adiciono um

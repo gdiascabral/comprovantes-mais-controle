@@ -249,11 +249,13 @@ def contas_que_aportam(movimentos, contas_erp, rotulo_de) -> list[str]:
 
 
 def movimentos_do_dia(a_mao, distribuicoes, definidos=None, regras=(),
-                      rotulos=()) -> list[dict]:
-    """TODOS os movimentos definidos do dia que não são pagamento de conta,
-    como linhas INFORMATIVAS do HTML dos pagamentos (dono, 22/10/2026: "as
-    transf e aportes e distribuições … só a informação pra não ficar nenhum
-    pra trás"): de, para, tipo e valor.
+                      rotulos=(), entidades=None) -> list[dict]:
+    """TODOS os movimentos definidos do dia que não são pagamento de conta
+    (de, para, tipo e valor), para o HTML pô-los na conta que manda (dono,
+    03/12/2026). `propria`: a aba Regras diz que sai de conta nossa — sem
+    achar a conta, não vira pedido a quem é de fora. `aviso`: a distribuição à
+    mão de um par que a aba Regras já define (qualquer valor) é informada, e
+    não paga de novo; o painel já a acusa como "em dobro".
 
     Primeiro os da aba Regras (`definidos`: {(destino, aportador): valor},
     os mesmos do painel e do Excel — aporte, transferência ou distribuição,
@@ -263,8 +265,10 @@ def movimentos_do_dia(a_mao, distribuicoes, definidos=None, regras=(),
     conta do painel (`rotulos`). Cada linha da Regras apaga no máximo UM à
     mão. Valor zero ou negativo, ou par fora da aba Regras, fica de fora,
     como na tela e no Excel."""
+    from .para_aportes import distribuicao_da_regras
     linhas = []
     tipo_do_par = {(r.destino, r.aportador): r.tipo for r in regras or ()}
+    proprias = {(r.destino, r.aportador) for r in regras or () if getattr(r, "do_painel", False)}
     rotulos = {util.norm_espaco(r) for r in rotulos or ()}
     das_regras = []
     for (destino, aportador), valor in (definidos or {}).items():
@@ -273,7 +277,9 @@ def movimentos_do_dia(a_mao, distribuicoes, definidos=None, regras=(),
         das_regras.append((aportador, destino, valor))
         linhas.append({"de": aportador, "para": destino,
                        "tipo": _tipo_da_regra(tipo_do_par[(destino, aportador)]),
-                       "valor": valor})
+                       "valor": valor,
+                       **({"propria": True} if (destino, aportador) in proprias
+                          and util.norm_espaco(aportador) not in rotulos else {})})
 
     def repete(origem, destino, valor) -> bool:
         for i, (de, para, v) in enumerate(das_regras):
@@ -294,8 +300,10 @@ def movimentos_do_dia(a_mao, distribuicoes, definidos=None, regras=(),
     for origem, socio, valor in (distribuicoes or ()):
         if valor is None or valor <= ZERO:
             continue
-        linhas.append({"de": origem, "para": socio, "tipo": TIPO_DISTRIBUICAO,
-                       "valor": valor})
+        ja = distribuicao_da_regras(origem, socio, definidos, regras, entidades)
+        linhas.append({"de": origem, "para": socio, "tipo": TIPO_DISTRIBUICAO, "valor": valor,
+                       **({"aviso": f"em dobro: a aba Regras já define {brl(ja)} para este par"}
+                          if ja is not None else {})})
     return linhas
 
 
