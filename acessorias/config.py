@@ -62,6 +62,16 @@ SEL_SALVAR = "#btn_salvar"
 #: upload (ver `portal.criar_solicitacao`).
 CAMINHO_ENVIO = "/sysvipsolAjax"
 
+#: As CONSULTAS da tela (o que o departamento pede, por exemplo) vão para o
+#: mesmo endereço do envio, também em multipart; só elas levam este campo.
+CAMPO_CONSULTA = b'name="tipoReq"'
+
+#: Quanto esperar a consulta que a escolha do departamento dispara.
+TEMPO_CONSULTA = 15_000
+
+#: Quanto esperar a lista de solicitações, que chega depois da página.
+TEMPO_LISTA = 8_000
+
 #: A sessão do portal não expira rápido, mas o upload de um zip de fechamento
 #: pode ser grande: o tempo do envio é folgado de propósito.
 TEMPO_PADRAO = 45_000

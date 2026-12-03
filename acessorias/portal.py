@@ -45,7 +45,8 @@ import util
 RE_ID = re.compile(r"\[(\d+)\]\s*$")
 
 #: "06/07/2026 22:02:34 - Finalizado" -> data e situação.
-RE_DATA = re.compile(r"^\s*(\d{2}/\d{2}/\d{4})[^-]*-\s*(.+?)\s*$")
+#: Procura no meio da linha: o cartão pode vir sem quebra (ver `_itens_da_tela`).
+RE_DATA = re.compile(r"(\d{2}/\d{2}/\d{4})\s+\d{2}:\d{2}(?::\d{2})?\s*-\s*(.+?)\s*$")
 
 
 class SessaoPerdida(RuntimeError):
@@ -79,12 +80,26 @@ def achar(itens, assunto: str) -> Solicitacao | None:
     return None
 
 
+def _e_consulta(resposta) -> bool:
+    """Um POST de consulta da tela, e não o envio do formulário.
+
+    Desde dezembro/2026 escolher o departamento faz um POST para o MESMO
+    endereço do envio. A resposta dele valia como a do envio, e a conferência
+    saía da página com o zip ainda subindo. O campo fica no começo do corpo;
+    corpo que o navegador não devolve (upload grande) não é consulta."""
+    pedido = resposta.request
+    if pedido.method != "POST":
+        return False
+    corpo = getattr(pedido, "post_data_buffer", None) or b""
+    return cfg.CAMPO_CONSULTA in corpo[:2000]
+
+
 def _e_o_envio(resposta) -> bool:
     """A resposta do Salvar/Enviar: um POST para o endereço do envio, ou —
     se o portal trocar o endereço — qualquer POST multipart, que é como um
     formulário com anexo sai do navegador."""
     pedido = resposta.request
-    if pedido.method != "POST":
+    if pedido.method != "POST" or _e_consulta(resposta):
         return False
     if cfg.CAMINHO_ENVIO.lower() in resposta.url.lower():
         return True
@@ -256,10 +271,14 @@ class PortalClient:
                       if ln.strip()]
             if not linhas:
                 continue
-            assunto = RE_ID.sub("", linhas[0]).strip()
+            # Cartão em aba escondida devolve o `innerText` sem quebra de linha:
+            # assunto, pessoa e data numa linha só. O `[id]` do próprio cartão
+            # é onde o assunto acaba nos dois casos.
+            assunto, marca, resto = linhas[0].partition(f"[{d['id']}]")
+            assunto = (assunto if marca else RE_ID.sub("", linhas[0])).strip()
             data = situacao = ""
-            for ln in linhas[1:]:
-                m = RE_DATA.match(ln)
+            for ln in [resto, *linhas[1:]]:
+                m = RE_DATA.search(ln)
                 if m:
                     data, situacao = m.group(1), m.group(2)
                     break
@@ -274,6 +293,14 @@ class PortalClient:
         Encerradas carrega ao ser clicada, então não basta ler a tela como ela
         nasce."""
         self._ir(cfg.CAMINHO_SOLICITACOES, vip_id=vip_id)
+        # A lista vem por XHR, depois da página: ler antes dela é concluir
+        # "ainda não foi enviada" sem ter olhado.
+        try:
+            self.page.wait_for_selector("div.go2link[data-id]",
+                                        state="attached",
+                                        timeout=cfg.TEMPO_LISTA)
+        except PWTimeout:
+            pass                         # empresa sem nenhuma solicitação
         achados = {s.id: s for s in self._itens_da_tela()}
         try:
             aba = self.page.locator("#task-add-members-tab")
@@ -293,6 +320,23 @@ class PortalClient:
         return achar(self.solicitacoes(vip_id), assunto)
 
     # ------------------------------------------------------------- envio
+
+    def _escolher_departamento(self, departamento: str):
+        """Escolhe e espera a consulta que a escolha dispara: é ela que traz
+        os sub-departamentos que `_conferir_subdepartamento` procura."""
+        escolheu = False
+        try:
+            with self.page.expect_response(_e_consulta,
+                                           timeout=cfg.TEMPO_CONSULTA):
+                # label=, nunca index=: os value não seguem a ordem da tela.
+                self.page.select_option(cfg.SEL_DEPARTAMENTO,
+                                        label=departamento)
+                escolheu = True
+        except PWTimeout:
+            if not escolheu:
+                raise               # o departamento não está na tela
+            # Escolheu e não houve consulta: é a tela de antes, segue.
+        self.page.wait_for_timeout(500)  # a tela monta as opções da resposta
 
     def _conferir_subdepartamento(self):
         """`SolDptoDcvID` hoje é um select mudo, em "0". Se ganhar opções de
@@ -327,8 +371,7 @@ class PortalClient:
         self.page.wait_for_selector(cfg.SEL_ASSUNTO, timeout=cfg.TEMPO_PADRAO)
 
         self.page.fill(cfg.SEL_ASSUNTO, assunto)
-        # label=, nunca index=: os value dos selects não seguem a ordem da tela.
-        self.page.select_option(cfg.SEL_DEPARTAMENTO, label=departamento)
+        self._escolher_departamento(departamento)
         self._conferir_subdepartamento()
         self.page.fill(cfg.SEL_COMENTARIO, comentario)
         self.page.select_option(cfg.SEL_PRIORIDADE, label=prioridade)
@@ -359,6 +402,14 @@ class PortalClient:
         if not r.ok:
             raise EnvioNaoConfirmado(
                 f"o portal respondeu {r.status} ao envio")
+        try:
+            dados = r.json()
+        except Exception:                                     # noqa: BLE001
+            dados = None            # sem JSON, quem decide é a conferência
+        if isinstance(dados, dict) and dados.get("status") == "erro":
+            motivo = " — ".join(str(dados[k]) for k in ("titulo", "mensagem")
+                                if dados.get(k))
+            raise EnvioNaoConfirmado(f"o portal recusou o envio: {motivo}")
         # Depois da resposta o portal mostra o alert (aceito em `_dialogo`) e
         # pode trocar de página sozinho. Um `goto` nosso no meio disso é
         # interrompido por essa navegação, então ela tem a vez.
