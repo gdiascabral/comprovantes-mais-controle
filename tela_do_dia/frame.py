@@ -2405,6 +2405,13 @@ class TelaDoDiaFrame(ttk.Frame):
     def _gerar_html(self):
         if not self._pode_gerar("HTML dos pagamentos"):
             return
+        # Sem o arquivo do dia, as transferências e os aportes gravados nele
+        # não saem na lista de pagar, e a falta se leria como "não há".
+        if self._dia_bloqueado and not messagebox.askyesno(
+                "HTML dos pagamentos", f"{self._dia_bloqueado}\n\nOs aportes, transferências e "
+                "distribuições gravados nesse arquivo NÃO vão sair no HTML. Gerar assim mesmo?",
+                default="no"):
+            return
         resultado, lancamentos = self._resultado_que_sai(), self.leitura.lancamentos
         # A escolha é a caixa do cartão 2: o `resultado` já vem sem os
         # reembolsos; aqui sai só a parte da pessoa física, que não passa
@@ -2427,7 +2434,8 @@ class TelaDoDiaFrame(ttk.Frame):
             dc.movimentos_validos(self.dia.a_mao, rotulos) if self.dia else (),
             dc.distribuicoes_validas(self.dia.distribuicoes, rotulos) if self.dia else (),
             definidos=self.aportes.definidos_validos if self.aportes else None,
-            regras=self.regras, rotulos=rotulos)
+            regras=self.regras, rotulos=rotulos,
+            entidades=getattr(self.aba_aportes, "entidades", None) or {})
         try:
             cadastro, aviso = pix_contas.carregar()
             if aviso and movimentos:

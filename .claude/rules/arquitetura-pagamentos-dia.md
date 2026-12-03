@@ -838,6 +838,14 @@ paths:
   alfabeto, DV) nunca vira Copiar nem QR: sai agência e conta, com aviso. Sem
   arquivo ou sem cadastro a linha sai igual, com o aviso na linha e no
   Registro. Testes: `tests/test_html_aportes_na_conta.py`.
+  **Revisão de dinheiro (03/12/2026)**: `dado_para_colar` reconhece a chave
+  aleatória ANTES de contar algarismos (1 em 100 tem 10, 11 ou 14 e saía só
+  com eles, em toda linha Pix); distribuição à mão de par que a aba Regras já
+  define é só informada ("em dobro"); aporte que a Regras diz sair de conta
+  nossa (`propria`) e cuja conta não se acha nunca vira pedido; lançamento do
+  ERP de mesmo valor para quem recebe avisa na linha (`_ja_no_erp`); valor
+  mudado depois de marcado pago avisa (`marcaDeOutroValor`); "Copiar todas" é
+  por quem manda; arquivo do dia ilegível pergunta antes de gerar.
   **A seção vem logo DEPOIS do quadro-resumo, antes das contas** (dono,
   23/10/2026: no fim da página ele não a achou e pensou que os aportes não
   tinham vindo), como a dos pedidos, e o resumo ganha as linhas "Aportes a

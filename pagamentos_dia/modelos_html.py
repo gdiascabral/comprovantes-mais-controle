@@ -221,7 +221,7 @@ MODELO_GERAL = r'''<!doctype html>
       <thead><tr><th>Conta que recebe</th><th style="width:20%">Quem manda</th><th style="width:18%">Valor</th><th style="width:24%"></th></tr></thead>
       <tbody id="pedBody"></tbody>
     </table>
-    <div class="ped-todas"><button class="copybtn" id="pedTodas" type="button" hidden>Copiar todas numa mensagem só</button></div>
+    <div class="ped-todas" id="pedTodas" hidden></div>
   </div>
 
   <div class="movs" id="movimentos" hidden>
@@ -361,6 +361,17 @@ function renderSummary(){
 }
 // Aporte que SAI desta conta (dono, 25/11/2026): linha da lista e do total da
 // conta, sem chave Pix, sem Copiar e sem nivel; so a marca "pago" e o Excluir.
+// O id leva o valor: mudando o aporte depois de pago, a linha volta cheia e
+// sem marca. A marca antiga nao passa para ela (o valor e outro), mas avisa.
+function marcaDeOutroValor(e){
+  const naTela = new Set();
+  DATA.contas.forEach(c => (c.aportes || []).forEach(a => naTela.add('id:' + a.id)));
+  const meio = ':' + e.de + ':' + e.para + ':';
+  const pagos = Object.keys(checkedState).filter(k => checkedState[k] && !naTela.has(k) && /^id:(aporte|transf|distrib):/.test(k))
+    .filter(k => { const i = k.indexOf(':', 3); return k.startsWith(meio, i) && /^\d+:\d+$/.test(k.slice(i + meio.length)); })
+    .map(k => Number(k.split(':').slice(-2)[0]));
+  return pagos.length ? 'já marcado como pago para este destino, com outro valor: ' + pagos.map(v => 'R$ ' + reais(v)).join(', ') + '. Confira se falta só a diferença' : '';
+}
 function linhaDoAporte(c, e, idx){
   const tr = document.createElement('tr');
   const rowId = rowKey(c, e, idx);
@@ -369,7 +380,9 @@ function linhaDoAporte(c, e, idx){
   if(excluidosState[rowId]) tr.classList.add('row-excluida');
   // Sem chave boa no cadastro local: aviso e, se houver, agencia e conta.
   const copia = e.chave || e.dados_banco || '';
-  const dados = (e.aviso_pix ? `<div class="bloq">${esc(e.aviso_pix)}</div>` : '')
+  const pagoAntes = marcaDeOutroValor(e);
+  const dados = [e.aviso, pagoAntes].filter(Boolean).map(a => `<div class="bloq">${esc(a)}</div>`).join('')
+    + (e.aviso_pix ? `<div class="bloq">${esc(e.aviso_pix)}</div>` : '')
     + (copia ? `<div class="copy-cell"><span class="code">${esc(copia)}</span><button class="copybtn cp-dado" type="button">Copiar</button></div>` : '')
     + (e.pix_montado ? `<div class="copy-cell pix-qr"><span class="pix-qr-rot">Pix (QR)</span><span class="code">${esc(e.pix_montado)}</span><button class="copybtn cp-pix" type="button">Copiar Pix</button></div>` : '')
     + (e.qr_svg ? `<div class="qrbox" title="Clique para tela cheia">${e.qr_svg}</div>` : '');
@@ -503,10 +516,17 @@ function renderPedidos(){
     body.appendChild(tr);
   });
   document.getElementById('pedTotal').textContent = 'R$ ' + reais(total);
-  const prontas = peds.filter(p => p.mensagem), todas = document.getElementById('pedTodas');
-  todas.hidden = prontas.length < 2;
-  if(prontas.length < peds.length) todas.textContent = 'Copiar as ' + prontas.length + ' prontas numa mensagem só';
-  todas.addEventListener('click', () => copyText(prontas.map(p => p.mensagem).join('\n\n'), todas));
+  // Um "copiar todas" POR quem manda: junto, um socio mandaria a parte do outro.
+  const todas = document.getElementById('pedTodas'), quem = [...new Set(peds.map(p => p.de))];
+  quem.forEach(de => {
+    const prontas = peds.filter(p => p.de === de && p.mensagem);
+    if(prontas.length < 2) return;
+    const b = document.createElement('button');
+    b.className = 'copybtn'; b.type = 'button';
+    b.textContent = (quem.length === 1 && prontas.length === peds.length) ? 'Copiar todas numa mensagem só' : 'Copiar as ' + prontas.length + ' de: ' + de;
+    b.addEventListener('click', () => copyText(prontas.map(p => p.mensagem).join('\n\n'), b));
+    todas.appendChild(b); todas.hidden = false;
+  });
   document.getElementById('pedidos').hidden = false;
   const link = document.getElementById('pedResumoLink');
   link.textContent = 'Aportes a pedir: ' + peds.length + ' · R$ ' + reais(total) + ' ↓';

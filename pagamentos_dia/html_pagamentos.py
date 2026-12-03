@@ -441,6 +441,9 @@ def quem_recebe(registro) -> str:
     return favorecido
 
 
+_ALEATORIA = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+
+
 def dado_para_colar(tipo, dados) -> str:
     """O que o botão "Copiar" do dado de pagamento põe na área de transferência.
 
@@ -455,6 +458,11 @@ def dado_para_colar(tipo, dados) -> str:
         return d
     if "@" in d:
         return d.lower()
+    # Antes da contagem: 1 em cada 100 chaves aleatórias tem 10, 11 ou 14
+    # algarismos e saía só com eles — cara de telefone, CPF ou CNPJ de outra
+    # pessoa (revisão de dinheiro, 03/12/2026).
+    if _ALEATORIA.fullmatch(d):
+        return d
     digitos = re.sub(r"\D", "", d)
     if str(tipo or "") == "Boleto":
         return digitos
@@ -701,7 +709,9 @@ def movimentos_do_html(movimentos) -> list[dict]:
     de pagamento, pedido de aporte ou só informação é `aportes_nas_contas`.
 
     Não são `Resultado.contas`, então não vão para a remessa nem para a
-    planilha (que leem o `Resultado`). Zero ou negativo fica de fora."""
+    planilha (que leem o `Resultado`). Zero ou negativo fica de fora. Duas
+    marcas da tela passam quando existem: `aviso` (não é para pagar, e por
+    quê) e `propria` (a aba Regras diz que sai de conta nossa)."""
     linhas = []
     for m in movimentos or ():
         valor = m.get("valor")
@@ -709,7 +719,8 @@ def movimentos_do_html(movimentos) -> list[dict]:
             continue
         linhas.append({"de": str(m.get("de") or ""), "para": str(m.get("para") or ""),
                        "tipo": str(m.get("tipo") or ""),
-                       "valor": valor_para_colar(valor), "centavos": centavos(valor)})
+                       "valor": valor_para_colar(valor), "centavos": centavos(valor),
+                       **{k: m[k] for k in ("aviso", "propria") if m.get(k)}})
     return linhas
 
 
@@ -743,6 +754,22 @@ def _acao(tipo):
     return next((a for a in _ACOES if t.startswith(a[0])), None)
 
 
+AVISO_JA_NO_ERP = ("há lançamento do Mais Controle de mesmo valor para quem recebe, "
+                   "nesta conta: confira se não é o mesmo antes de pagar os dois")
+
+
+def _ja_no_erp(linha: dict, entries) -> str:
+    """O aviso, quando a conta já tem um lançamento do mesmo valor para a mesma
+    chave ou o mesmo nome. Só avisa: nenhuma das duas sai da lista."""
+    nomes = {_chave_conta(linha["favorecido"]), _chave_conta(linha["para"])} - {""}
+    for e in entries:
+        if e.get("centavos") == linha["centavos"] and (
+                (linha["chave"] and e.get("dados_limpo") == linha["chave"])
+                or _chave_conta(e.get("favorecido")) in nomes):
+            return AVISO_JA_NO_ERP
+    return ""
+
+
 class Encaixe(NamedTuple):
     """Onde cada movimento do dia foi parar (`aportes_nas_contas`)."""
     restam: list       # só informativos, com o aviso do porquê
@@ -766,7 +793,9 @@ def aportes_nas_contas(contas: list[dict], movimentos: list[dict], rotulo_de=Non
     `de` casa com o nome da conta do HTML, depois com o rótulo do painel dela
     (`rotulo_de(conta)`), pela comparação de sempre; mais de uma = ambíguo,
     nunca chuta. Aporte de quem não é conta do painel vira pedido. Tipo não
-    declarado na aba Regras e origem que não se acha ficam informativos.
+    declarado na aba Regras, origem que não se acha (também a do aporte que a
+    Regras diz sair de conta nossa, `propria`) e o que a tela já mandou com
+    `aviso` ficam informativos.
 
     A linha soma no total da conta, não tem nível e mora na chave PRÓPRIA
     `aportes`, nunca em `entries`: o "Conferir agendamentos" lê `entries`, e
@@ -783,7 +812,7 @@ def aportes_nas_contas(contas: list[dict], movimentos: list[dict], rotulo_de=Non
     restam, pedidos, somado, quantos, vistos = [], [], Decimal("0.00"), 0, {}
     for m in movimentos:
         acao = _acao(m["tipo"])
-        if acao is None:
+        if acao is None or m.get("aviso"):
             restam.append(m)
             continue
         _comeco, etiqueta, palavra, prefixo = acao
@@ -797,7 +826,7 @@ def aportes_nas_contas(contas: list[dict], movimentos: list[dict], rotulo_de=Non
             contas.append(nova)
             por_nome[de] = achadas = [nova]
         if not achadas:
-            if prefixo == "aporte":
+            if prefixo == "aporte" and not m.get("propria"):
                 pedidos.append(pix_contas.pedido(m, cadastro))
             else:
                 restam.append(dict(m, aviso=AVISO_SEM_CONTA))
@@ -805,12 +834,14 @@ def aportes_nas_contas(contas: list[dict], movimentos: list[dict], rotulo_de=Non
         conta = achadas[0]
         base = (prefixo, m["de"], m["para"], m["centavos"])
         vistos[base] = vistos.get(base, 0) + 1
-        conta.setdefault("aportes", []).append({
+        linha = {
             "id": f"{prefixo}:{m['de']}:{m['para']}:{m['centavos']}:{vistos[base]}",
             "aporte": True, "tipo": etiqueta, "valor": m["valor"],
             "centavos": m["centavos"], "de": m["de"], "para": m["para"],
             **pix_contas.dados_da_linha(palavra, m["de"], m["para"], m["centavos"],
-                                        cadastro, limite_da_descricao(conta["nome"]))})
+                                        cadastro, limite_da_descricao(conta["nome"]))}
+        linha["aviso"] = _ja_no_erp(linha, conta["entries"])
+        conta.setdefault("aportes", []).append(linha)
         valor = Decimal(m["centavos"]) / 100
         conta["total"] = reais(_total_em_texto(conta["total"]) + valor).replace("R$ ", "", 1)
         somado += valor
@@ -1132,6 +1163,8 @@ def gravar(resultado, lancamentos, anexos, pasta, ini: date, fim: date,
     contas = ordenar_contas(contas, primeiras)     # depois: pode haver bloco novo
     faltas = [f"{e['para']}: {e['aviso_pix']}" for c in contas
               for e in c.get("aportes", ()) if e["aviso_pix"]]
+    faltas += [f"{e['para']}: {e['aviso']}" for c in contas
+               for e in c.get("aportes", ()) if e["aviso"]]
     faltas += [f"{p['titulo']}: {p['aviso']}" for p in pedidos if p["aviso"]]
     itens = itens_pessoa_fisica(lancamentos, anexos, vencimento_padrao=fim)
     logo, rodape = ler_extras(pastas_extras or (pasta,))

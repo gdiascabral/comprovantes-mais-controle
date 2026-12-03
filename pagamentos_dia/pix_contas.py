@@ -99,28 +99,27 @@ def _documento(reg) -> str:
     return f"{'CPF' if len(re.sub(r'[^0-9A-Za-z]', '', doc)) == 11 else 'CNPJ'}: {doc}"
 
 
-def _curto(cadastro, nome) -> str:
-    reg, _aviso = achar(cadastro, nome)
-    texto = util.norm_espaco(reg.get("curto") or str(nome or ""))
-    return " ".join(re.sub(r"[^A-Z0-9 ]", " ", texto).split())
-
-
-def _cortar(texto: str, limite: int) -> str:
-    """Corta em palavra inteira e nunca termina no "PARA" sem destino."""
-    if len(texto) > limite:
-        texto = texto[:limite + 1].rsplit(" ", 1)[0][:limite]
-    return re.sub(r"\s+PARA$", "", texto)
-
-
 def descricao(acao: str, de, para, cadastro, limite: int) -> str:
-    """"APORTE MORAIS ENG PARA TERRA BELA", como o banco aceita."""
-    return _cortar(f"{acao} {_curto(cadastro, de)} PARA {_curto(cadastro, para)}", limite)
+    """"APORTE ALFA PARA GAMA LT 10 E 11", como o banco aceita: corta em
+    palavra inteira, nunca parte a faixa de lotes (o Anexar leria outro lote)
+    e nunca termina no "PARA" sem destino. Usa as peças da descrição das
+    linhas comuns."""
+    from . import html_pagamentos as hp
+
+    def curto(nome):
+        texto = util.norm_espaco(achar(cadastro, nome)[0].get("curto") or str(nome or ""))
+        return hp._sem_hifen(hp._palavras(texto, tirar_reembolso=False))
+
+    palavras = hp._que_cabem([acao, *curto(de), "PARA", *curto(para)], limite)
+    if palavras and palavras[-1] == "PARA":
+        palavras.pop()
+    return " ".join(palavras)
 
 
 def dados_da_linha(acao: str, de, para, centavos: int, cadastro, limite: int) -> dict:
     """O que a linha precisa para pagar: chave OU dados bancários, o titular,
     a descrição e o QR com valor e descrição dentro. Falta vira `aviso_pix`."""
-    from . import html_pagamentos, html_pf
+    from . import html_pf
     reg, aviso = achar(cadastro, para)
     texto = descricao(acao, de, para, cadastro, limite)
     chave = chave_boa(reg)
@@ -134,10 +133,10 @@ def dados_da_linha(acao: str, de, para, centavos: int, cadastro, limite: int) ->
             saida["aviso_pix"] = AVISO_SEM_CHAVE if banco else AVISO_SEM_CADASTRO
         return saida
     # Celular: o campo do banco quer DDD e número, sem o 55.
-    saida["chave"] = chave[3:] if chave.startswith("+55") else (
-        html_pagamentos.dado_para_colar("Pix", reg["chave"]))
+    saida["chave"] = chave[3:] if chave.startswith("+55") else chave
     br = html_pf.pix_estatico(chave, centavos / 100, saida["favorecido"],
-                              _cortar(texto, html_pf.limite_da_descricao(chave)))
+                              descricao(acao, de, para, cadastro,
+                                        html_pf.limite_da_descricao(chave)))
     if html_pf.qr_pix.valido(br):
         saida["pix_montado"] = br
         try:

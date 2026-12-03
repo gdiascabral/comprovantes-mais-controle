@@ -249,10 +249,89 @@ def test_arquivo_ausente_ou_ilegivel_nao_derruba_e_avisa(tmp_path, texto):
 
 
 def test_descricao_corta_em_palavra_e_nao_termina_em_para():
-    cad = {"A": {"curto": "ALFA"}, "B": {"curto": "Beta & Cia 12-3"}}
-    assert pix_contas.descricao("APORTE", "a", "b", cad, 100) == "APORTE ALFA PARA BETA CIA 12 3"
+    cad = {"A": {"curto": "ALFA"}, "B": {"curto": "Beta & Cia"}}
+    assert pix_contas.descricao("APORTE", "a", "b", cad, 100) == "APORTE ALFA PARA BETA CIA"
     assert pix_contas.descricao("APORTE", "a", "b", cad, 18) == "APORTE ALFA"
     assert pix_contas.descricao("APORTE", "a", "b", cad, 23) == "APORTE ALFA PARA BETA"
+
+
+def test_faixa_de_lotes_nao_se_parte():
+    cad = {"B": {"curto": "QD 98 LT 10-11"}}
+    assert pix_contas.descricao("APORTE", "A", "B", cad, 100) == "APORTE A PARA QD 98 LT 10 E 11"
+    assert pix_contas.descricao("APORTE", "A", "B", cad, 27) == "APORTE A PARA QD 98 LT"
+
+
+# ------------------------------------------- revisão de dinheiro (03/12/2026)
+#: 14, 11 e 10 algarismos: saíam só com eles, cara de CNPJ, CPF e telefone.
+_CHAVES_DE_POUCOS_DIGITOS = ["b9fad67e-4ba9-47c3-acf4-5ccbfb8a99a2",
+                             "1a1b2c3d-abcd-4abc-8def-aabb55667cdd",
+                             "0a1b2c3d-abcd-4abc-8def-aabb5566ccdd"]
+
+
+@pytest.mark.parametrize("uuid", _CHAVES_DE_POUCOS_DIGITOS)
+def test_chave_aleatoria_e_copiada_inteira(tmp_path, uuid):
+    assert hp.dado_para_colar("Pix", uuid) == uuid          # vale para toda linha
+    cad = _cadastro(tmp_path / "cad", dict(GAMA, chave=uuid))
+    [linha] = _conta(_dados(_gravar(tmp_path, movimentos=[APORTE], cadastro=cad)),
+                     "CONTA ALFA - SICOOB")["aportes"]
+    assert linha["chave"] == uuid and uuid in linha["pix_montado"]
+
+
+def test_distribuicao_a_mao_que_a_regras_ja_define_nao_e_paga_duas_vezes(tmp_path, cadastro):
+    from types import SimpleNamespace as N
+
+    from tela_do_dia import decisoes as dc
+    regra = N(destino="SOCIO FICTICIO", aportador="CONTA ALFA - SICOOB",
+              tipo="Distribuição", do_painel=True)
+    for a_mao in ("1000.00", "700.00"):
+        movs = dc.movimentos_do_dia(
+            (), [("CONTA ALFA - SICOOB", "SOCIO FICTICIO", Decimal(a_mao))],
+            definidos={("SOCIO FICTICIO", "CONTA ALFA - SICOOB"): Decimal("1000.00")},
+            regras=[regra], rotulos=["CONTA ALFA - SICOOB"])
+        g = _gravar(tmp_path / a_mao, movimentos=movs, cadastro=cadastro)
+        dados = _dados(g)
+        [linha] = _conta(dados, "CONTA ALFA - SICOOB")["aportes"]
+        assert linha["centavos"] == 100000 and g.total_aportes_na_conta == Decimal("1000.00")
+        [m] = dados["movimentos"]
+        assert "em dobro" in m["aviso"]
+
+
+def test_aporte_de_conta_propria_com_nome_torto_nao_vira_pedido(tmp_path, cadastro):
+    from types import SimpleNamespace as N
+
+    from tela_do_dia import decisoes as dc
+    regra = N(destino="CONTA GAMA - SICOOB", aportador="CONTA ALFA SICOOB",
+              tipo="Aporte", do_painel=True)
+    movs = dc.movimentos_do_dia((), (), definidos={
+        ("CONTA GAMA - SICOOB", "CONTA ALFA SICOOB"): Decimal("50000.00")},
+        regras=[regra], rotulos=["CONTA ALFA - SICOOB"])
+    g = _gravar(tmp_path, movimentos=movs, rotulos=["CONTA ALFA - SICOOB"], cadastro=cadastro)
+    dados = _dados(g)
+    assert dados["pedidos"] == []
+    assert dados["movimentos"][0]["aviso"] == hp.AVISO_SEM_CONTA
+    assert any("[!]" in x and "R$ 50.000,00" in x for x in g.registro())
+
+
+def test_mesmo_valor_para_o_mesmo_recebedor_ja_lancado_no_erp_avisa(tmp_path, cadastro):
+    from tests.test_html_pagamentos import _linha
+    res = _resultado(**{"CONTA ALFA - SICOOB": [_linha("SOCIO FICTICIO", 0.2, "900")]})
+    g = _gravar(tmp_path, resultado=res, movimentos=[DISTRIB, TRANSF], cadastro=cadastro)
+    distrib, transf = _conta(_dados(g), "CONTA ALFA - SICOOB")["aportes"]
+    assert distrib["aviso"] == hp.AVISO_JA_NO_ERP and transf["aviso"] == ""
+    assert any(hp.AVISO_JA_NO_ERP in x for x in g.registro())
+
+
+def test_modelo_avisa_a_marca_de_outro_valor_e_separa_por_quem_manda():
+    assert "marcaDeOutroValor(e)" in _funcao("linhaDoAporte")
+    assert "checkedState" in _funcao("marcaDeOutroValor")
+    assert "p.de === de" in _funcao("renderPedidos")
+
+
+def test_frame_pergunta_quando_o_arquivo_do_dia_nao_abriu():
+    fonte = (Path(__file__).resolve().parents[1] / "tela_do_dia" / "frame.py"
+             ).read_text(encoding="utf-8")
+    i = fonte.index("def _gerar_html")
+    assert "self._dia_bloqueado and not messagebox.askyesno" in fonte[i:i + 900]
 
 
 def test_arquivo_das_chaves_esta_fora_do_repositorio():
