@@ -14,8 +14,11 @@ com os cabeçalhos de sessão que a página usou (`escutar_sessao`: o
 HTTP 412 ao vivo em 29/10/2026). Nunca por fora do navegador. Os cabeçalhos
 nunca são gravados nem escritos no Registro.
 
-**Confere a conta antes de usar o número**: o número e o nome da empresa na
-tela têm de ser os da linha do painel (`conferir_conta`). Outra conta aberta
+**Confere a conta antes de usar o número**: o número e o nome da empresa no
+CABEÇALHO da tela (`texto_do_cabecalho`, nunca o resto dela: em 04/12/2026 a
+empresa esperada era a contraparte de um Pix na lista do extrato, e o saldo
+de outra conta foi gravado como o dela) têm de ser os da linha do painel
+(`conferir_conta`). Outra conta aberta
 = "não lida" com o motivo — nunca o saldo de uma empresa na linha de outra.
 
 Perfil POR CONTA (`inter_baixar.pasta_do_perfil`), o mesmo do Baixar
@@ -31,7 +34,7 @@ saldo, ou não mostra o número da conta para conferir, a leitura vai à tela
 do extrato (`URL_EXTRATO_COMPLETO`) e ouve a resposta que ELA pede
 (`ROTA_EXTRATO_COMPLETO`): o saldo vem em `balance.data.balances[
 DIGITAL_ACCOUNT].available` (`saldo_do_extrato`) e a conta é conferida pelo
-texto daquela tela. O mesmo corpo serve ao "Autenticar no banco" (`extra`).
+cabeçalho daquela tela. O mesmo corpo serve ao "Autenticar no banco" (`extra`).
 
 **`extra(page, autorizacao, extrato)`**: quem chama pode usar a MESMA sessão
 (um QR por conta) depois de a conta ser conferida — o "Autenticar no banco"
@@ -92,7 +95,10 @@ PASSO_LOGIN_MS = 700
 SELETOR_CARREGANDO = '[class*="skeleton" i], [class*="shimmer" i], [class*="loading" i]'
 #: A faixa do alto da tela inicial: logo, saldo, número da conta e nome da
 #: empresa (medida ao vivo em 29/10/2026; as classes de dentro são geradas e
-#: mudam, estas são do Bootstrap). "" = fotografa a parte visível da tela.
+#: mudam, estas são do Bootstrap). É a mesma na tela do extrato (conferido
+#: nos prints da Prova de 16/11 a 04/12/2026). É DELA que sai a conferência
+#: da conta (`texto_do_cabecalho`): se o site mudar, nada é lido até medir de
+#: novo — nunca trocar pela tela inteira.
 SELETOR_AREA_SALDO = "div.col-12 > div.d-flex.justify-content-between"
 URL_EXTRATO_COMPLETO = "https://contadigital.inter.co/extrato"
 ROTA_EXTRATO_COMPLETO = "/ib-pfj/cc/extrato/bff/v2/home"
@@ -103,11 +109,15 @@ SALDO_DA_CONTA = "DIGITAL_ACCOUNT"
 SELETOR_MOSTRAR_SALDO = ""
 SEM_PRINT_OUTRA_CONTA = "sem print: a conta aberta era outra"
 SEM_PRINT_SEM_CONFERIR = "sem print: não deu para conferir de quem era a conta aberta"
-SEM_NUMERO = ("não achei o número da conta na tela inicial do Inter — não "
-              "leio o saldo sem saber de quem é")
+#: Quanto se espera o número E o nome aparecerem no cabeçalho (em 04/12/2026
+#: a tela inicial mostrou o número antes do nome): tantas olhadas.
+OLHADAS_NO_CABECALHO = 20
+SEM_NUMERO = ("não achei o número da conta e a empresa no alto da tela do Inter — "
+              "não leio a conta sem saber de quem é")
 SEM_COMO_CONFERIR = ("o ERP não tem o número desta conta Inter — confira o "
-                     "cadastro (sem ele, só a razão social inteira na tela "
-                     "confere a conta aberta)")
+                     "cadastro (sem ele, só a razão social inteira no alto da "
+                     "tela confere a conta aberta) — e se o QR não abriu outra "
+                     "empresa")
 
 _JS_SALDO = """
 async ([url, cabecalhos]) => {
@@ -115,6 +125,14 @@ async ([url, cabecalhos]) => {
     let dado = null;
     try { dado = await r.json(); } catch (e) { dado = null; }
     return {status: r.status, dado};
+}
+"""
+
+
+_JS_CABECALHO = """
+(seletor) => {
+    const faixa = document.querySelector(seletor);
+    return faixa ? faixa.innerText : "";
 }
 """
 
@@ -179,31 +197,65 @@ def sem_sufixo_legal(nome: str) -> str:
     return _SUFIXO_LEGAL.sub("", util.norm_espaco(nome or "")).strip()
 
 
-def conferir_conta(texto: str, numero_esperado: str, nomes, razoes=()) -> str:
-    """"" quando a tela é da conta pedida; senão, o porquê (vira ⚠).
+def conta_do_cabecalho(cabecalho: str) -> tuple[str, str]:
+    """(número, empresa) da conta aberta, do texto do cabeçalho: "Saldo / R$ …
+    / <número> / <EMPRESA>". A empresa é a linha logo depois do número. Sem o
+    "Saldo" antes (não é a faixa do alto), sem número ou sem nome: ("", "")."""
+    linhas = [ln.strip() for ln in (cabecalho or "").splitlines() if ln.strip()]
+    numero = ib.numero_no_texto("\n".join(linhas))
+    if not numero:
+        return "", ""
+    onde = linhas.index(numero)
+    if "Saldo" not in linhas[:onde] or onde + 1 >= len(linhas):
+        return "", ""
+    return numero, linhas[onde + 1]
+
+
+def texto_do_cabecalho(page) -> str:
+    """O texto da faixa do alto da tela, e SÓ dela: o corpo traz as
+    contrapartes dos Pix, e o nome esperado ali não diz de quem é a conta.
+    Espera o número e o nome chegarem; "" quando não dá para ler."""
+    texto = ""
+    for olhada in range(OLHADAS_NO_CABECALHO):
+        if olhada:
+            page.wait_for_timeout(PASSO_TELA_MS)
+        try:
+            texto = page.evaluate(_JS_CABECALHO, SELETOR_AREA_SALDO) or ""
+        except Exception:                                    # noqa: BLE001
+            texto = ""                   # navegando: a página troca no meio
+        if conta_do_cabecalho(texto)[0]:
+            break
+    return texto
+
+
+def conferir_conta(cabecalho: str, numero_esperado: str, nomes, razoes=()) -> str:
+    """"" quando a conta aberta é a pedida; senão, o porquê (vira ⚠).
+
+    `cabecalho` é o `texto_do_cabecalho`, NUNCA o texto da tela inteira. Sem
+    número e empresa legíveis nele, recusa (`SEM_NUMERO`).
 
     Com o número do ERP: o número da tela tem de ser ele, e um dos `nomes`
-    tem de aparecer na tela. SEM o número do ERP (revisão de dinheiro de
-    27/10/2026): o nome curto não basta — "EMPRESA X" também está dentro de
-    "EMPRESA X 2 LTDA"; só vale uma linha da tela IGUAL (normalizada) a uma
+    tem de aparecer no nome da empresa (ou este ser uma das `razoes`, como
+    abaixo). SEM o número do ERP (revisão de
+    dinheiro de 27/10/2026): o nome curto não basta — "EMPRESA X" também está dentro de
+    "EMPRESA X 2 LTDA"; só vale o nome do cabeçalho IGUAL (normalizado) a uma
     das `razoes` sociais inteiras do cadastro — sem o tipo da empresa no fim
     dos dois lados (`sem_sufixo_legal`), que a tela do Inter não escreve."""
-    na_tela = ib.numero_no_texto(texto)
+    na_tela, empresa = conta_do_cabecalho(cabecalho)
     if not na_tela:
         return SEM_NUMERO
     esperado = _digitos(numero_esperado).lstrip("0")
+    inteiras = {sem_sufixo_legal(r) for r in razoes or () if (r or "").strip()}
+    inteiras.discard("")
+    e_a_razao = sem_sufixo_legal(empresa) in inteiras
     if not esperado:
-        linhas = {sem_sufixo_legal(ln) for ln in (texto or "").splitlines()}
-        inteiras = {sem_sufixo_legal(r) for r in razoes or () if (r or "").strip()}
-        linhas.discard("")
-        inteiras.discard("")
-        return "" if linhas & inteiras else SEM_COMO_CONFERIR
+        return "" if e_a_razao else SEM_COMO_CONFERIR
     if _digitos(na_tela).lstrip("0") != esperado:
         return (f"a tela do Inter está na conta {na_tela}, e a desta linha do "
                 f"painel é {numero_esperado} — outra conta aberta, não leio")
     validos = [util.norm_espaco(n) for n in nomes or () if (n or "").strip()]
-    if validos:
-        tela = util.norm_espaco(texto)
+    if validos and not e_a_razao:
+        tela = util.norm_espaco(empresa)
         if not any(n in tela for n in validos):
             return ("o nome da empresa na tela do Inter não é o desta conta ("
                     + ", ".join(n for n in nomes if (n or "").strip())
@@ -555,7 +607,7 @@ def _ler_na_pagina(page, ouvidas, autorizacao, numero_esperado, nomes, razoes,
 
     if comecar_no_extrato:
         corpo = extrato()
-        motivo = conferir_conta(ib._texto_da_tela(page), numero_esperado, nomes, razoes)
+        motivo = conferir_conta(texto_do_cabecalho(page), numero_esperado, nomes, razoes)
         if motivo and "outra conta aberta" in motivo:
             return LidoInter(motivo=motivo, sem_imagem=SEM_PRINT_OUTRA_CONTA)
         saldo = None if motivo else saldo_do_extrato(corpo)
@@ -580,12 +632,12 @@ def _ler_na_pagina(page, ouvidas, autorizacao, numero_esperado, nomes, razoes,
         status, dado, erro_inicio = None, None, e
     else:
         erro_inicio = None
-    motivo = conferir_conta(ib._texto_da_tela(page), numero_esperado, nomes, razoes)
+    motivo = conferir_conta(texto_do_cabecalho(page), numero_esperado, nomes, razoes)
     no_extrato = False
     if motivo == SEM_NUMERO:
         extrato()
         no_extrato = True
-        motivo = conferir_conta(ib._texto_da_tela(page), numero_esperado, nomes, razoes)
+        motivo = conferir_conta(texto_do_cabecalho(page), numero_esperado, nomes, razoes)
     if motivo:
         sem = (SEM_PRINT_OUTRA_CONTA if "outra conta aberta" in motivo
                else SEM_PRINT_SEM_CONFERIR)

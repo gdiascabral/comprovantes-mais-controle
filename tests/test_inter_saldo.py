@@ -181,8 +181,10 @@ def test_escutar_saldo_so_guarda_a_rota_do_saldo():
 class _PagDaTela(_Pag):
     """Tela inicial do Inter já logada: o texto, a resposta e o print."""
 
-    def __init__(self, texto=TELA, extrato_texto=None, extrato_corpo=None, extratos=None):
+    def __init__(self, texto=TELA, extrato_texto=None, extrato_corpo=None, extratos=None,
+                 cabecalho=None):
         super().__init__()
+        self.cabecalho = cabecalho          # None = o próprio texto da tela
         self.texto, self.fotos = texto, []
         self.extrato_texto, self.extrato_corpo = extrato_texto, extrato_corpo
         self.extratos, self.idas = extratos, []
@@ -197,6 +199,8 @@ class _PagDaTela(_Pag):
                 self.extratos.append(_Resp(200, self.extrato_corpo))
 
     def evaluate(self, js, args=None):
+        if args == m.SELETOR_AREA_SALDO:
+            return self.texto if self.cabecalho is None else self.cabecalho
         return self.texto if args is None else super().evaluate(js, args)
 
     def screenshot(self, path):
@@ -508,3 +512,106 @@ def test_volta_do_extrato_sem_numero_tira_o_print_na_tela_do_extrato(tmp_path, s
     assert (lido.saldo, lido.via) == (D("2500.10"), "extrato")
     assert pag.idas == [m.URL_EXTRATO_COMPLETO, ib.URL_LOGIN, m.URL_EXTRATO_COMPLETO]
     assert pag.texto == TELA and pag.fotos       # o print é o da tela do extrato
+
+
+# ---------------- a conta é conferida só no cabeçalho (defeito de 04/12/2026)
+#: A conta ABERTA é a da OUTRA empresa; a esperada só aparece como quem
+#: mandou um Pix, na lista do extrato.
+CABECALHO_OUTRA = "Saldo\nR$ 2.500,10\n987654321\n\nOUTRA FICTICIA SPE"
+EXTRATO_OUTRA = (CABECALHO_OUTRA + "\nInício\nPix\nExtrato\nSaldo do dia R$ 2.500,10\n"
+                 "Pix recebido\nEMPRESA FICTICIA LTDA\nR$ 100,00")
+
+
+def _ler_sem_numero(pag, tmp_path, ouvidas=(), **kw):
+    return m._ler_na_pagina(pag, list(ouvidas), {"valor": ""}, "", ("EMPRESA FICTICIA",),
+                            ("EMPRESA FICTICIA LTDA",), tmp_path / "b.png",
+                            agora=lambda: "agora", **kw)
+
+
+def test_direto_no_extrato_nome_so_na_lista_de_pix_nao_confere(tmp_path, sem_espera):
+    """04/12/2026: o QR de uma empresa abriu outra, e o saldo e o print da
+    outra foram gravados nela — o nome esperado estava num Pix recebido."""
+    extratos, ouvidas, chamou = [], [], []
+
+    class _Pagina(_PagDaTela):
+        def goto(self, url, **kw):
+            super().goto(url, **kw)
+            if url == ib.URL_LOGIN:          # a tela inicial da OUTRA dá saldo
+                ouvidas.append(_Resp(200, {"disponivel": 2500.1}))
+    pag = _Pagina(texto=EXTRATO_OUTRA, cabecalho=CABECALHO_OUTRA,
+                  extrato_corpo=EXTRATO, extratos=extratos)
+    lido = m._ler_na_pagina(pag, ouvidas, {"valor": ""}, "", ("EMPRESA FICTICIA",),
+                            ("EMPRESA FICTICIA LTDA",), tmp_path / "b.png",
+                            agora=lambda: "agora", extratos=extratos,
+                            comecar_no_extrato=True, extra=lambda *a: chamou.append(a))
+    assert lido.saldo is None and lido.imagem is None
+    assert lido.motivo == m.SEM_COMO_CONFERIR
+    assert pag.fotos == [] and chamou == []
+
+
+def test_tela_inicial_nome_so_na_lista_de_pix_nao_confere(tmp_path, sem_espera):
+    """A tela inicial também traz o resumo do extrato, com as contrapartes."""
+    pag = _PagDaTela(texto=EXTRATO_OUTRA, cabecalho=CABECALHO_OUTRA)
+    lido = _ler_sem_numero(pag, tmp_path, [_Resp(200, {"disponivel": 2500.1})])
+    assert lido.saldo is None and lido.motivo == m.SEM_COMO_CONFERIR and pag.fotos == []
+
+
+def test_nome_na_lista_com_o_numero_certo_no_erp_tambem_nao_confere(tmp_path, sem_espera):
+    """Com o número no ERP o nome é a 2ª prova: também só vale o do cabeçalho."""
+    pag = _PagDaTela(texto=EXTRATO_OUTRA, cabecalho=CABECALHO_OUTRA)
+    lido = m._ler_na_pagina(pag, [_Resp(200, {"disponivel": 1})], {"valor": ""}, "987654321",
+                            ("EMPRESA FICTICIA",), (), tmp_path / "b.png", agora=lambda: None)
+    assert lido.saldo is None and "nome da empresa" in lido.motivo and pag.fotos == []
+
+
+@pytest.mark.parametrize("cabecalho", [
+    "", "Saldo", "Saldo\nR$ 2.500,10\n123456789",                # ainda sem o nome
+    "Saldo\nR$ 2.500,10\nEMPRESA FICTICIA LTDA",                 # sem o número
+    "123456789\nEMPRESA FICTICIA LTDA",                          # não é a faixa do saldo
+])
+def test_sem_cabecalho_legivel_recusa_mesmo_com_tudo_no_corpo(cabecalho, tmp_path, sem_espera):
+    """Número e nome certos no CORPO da tela não salvam um cabeçalho ilegível."""
+    for numero in ("", "123456789"):
+        pag = _PagDaTela(texto=TELA, cabecalho=cabecalho)
+        lido = m._ler_na_pagina(pag, [_Resp(200, {"disponivel": 1})], {"valor": ""}, numero,
+                                ("EMPRESA FICTICIA",), ("EMPRESA FICTICIA LTDA",),
+                                tmp_path / "b.png", agora=lambda: None)
+        assert (lido.saldo, lido.motivo) == (None, m.SEM_NUMERO) and pag.fotos == []
+
+
+def test_cabecalho_certo_confere_mesmo_com_outras_empresas_na_lista(tmp_path, sem_espera):
+    """Guarda: a conta certa, sem número no ERP, continua sendo lida."""
+    extratos = []
+    certo = "Saldo\nR$ 2.500,10\n123456789\n\nEMPRESA FICTICIA"
+    pag = _PagDaTela(texto=certo + "\nPix enviado\nOUTRA FICTICIA SPE\n-R$ 1,00",
+                     cabecalho=certo, extrato_corpo=EXTRATO, extratos=extratos)
+    lido = _ler_sem_numero(pag, tmp_path, extratos=extratos, comecar_no_extrato=True)
+    assert (lido.saldo, lido.via, lido.motivo) == (D("2500.10"), "extrato", "") and pag.fotos
+
+
+def test_espera_o_nome_chegar_ao_cabecalho():
+    """04/12/2026: a tela inicial mostrou o número antes do nome da empresa."""
+    textos = ["", "Saldo\n123456789", TELA]
+
+    class _Pagina(_Pag):
+        def evaluate(self, js, args=None):
+            return textos.pop(0)
+    assert m.texto_do_cabecalho(_Pagina()) == TELA and textos == []
+
+
+def test_cabecalho_que_nao_da_para_ler_vira_vazio():
+    class _Pagina(_Pag):
+        def evaluate(self, js, args=None):
+            raise RuntimeError("navegando")
+    assert m.texto_do_cabecalho(_Pagina()) == ""
+
+
+def test_numero_certo_e_razao_social_sem_o_tipo_confere():
+    """Com o número no ERP, o nome do cabeçalho sem o "LTDA" é a razão social
+    (como já valia sem o número), mesmo com o nome curto fora dela."""
+    tela = TELA.replace("EMPRESA FICTICIA LTDA", "EMPRESA FICTICIA SPE")
+    nomes, razoes = ("EF SPE", "EMPRESA FICTICIA SPE LTDA"), ("EMPRESA FICTICIA SPE LTDA",)
+    assert m.conferir_conta(tela, "123456789", nomes, razoes) == ""
+    assert "outra conta aberta" in m.conferir_conta(tela, "987654321", nomes, razoes)
+    outra = TELA.replace("EMPRESA FICTICIA LTDA", "EMPRESA FICTICIA 2 SPE")
+    assert "nome da empresa" in m.conferir_conta(outra, "123456789", nomes, razoes)

@@ -9,7 +9,8 @@ assinado do S3 que RECUSA `fetch` (CORS), e o arquivo vem como download do
 próprio Chrome — por isso a página cria um `<a href=fileUrl>` e o clica. O
 OFX traz `ACCTID` = o número da conta que a tela mostra, e o período pedido.
 
-**Confere a conta ANTES de pedir** (`inter_saldo.conferir_conta`): no Inter
+**Confere a conta ANTES de pedir** (`inter_saldo.conferir_conta`, só pelo
+cabeçalho da tela): no Inter
 quem decide a conta é o celular que lê o QR, não o perfil do Chrome — em
 29/10 os perfis da MORAIS ENG e da VXZ abriram um a conta do outro. Conta
 errada = nada baixado, com o recado para ler o QR com a empresa certa.
@@ -69,13 +70,13 @@ def url_do_ofx(ini, fim) -> str:
 
 def _baixar_na_pagina(page, sessao, numero_erp, nomes, razoes, ini, fim,
                       arquivo) -> OfxInter:
-    texto = ib._texto_da_tela(page)
-    motivo = inter_saldo.conferir_conta(texto, numero_erp, nomes, razoes)
+    cabecalho = inter_saldo.texto_do_cabecalho(page)
+    motivo = inter_saldo.conferir_conta(cabecalho, numero_erp, nomes, razoes)
     if motivo:
         if "outra conta aberta" in motivo:
             motivo = f"{motivo} — {QR_DA_EMPRESA_CERTA}"
         return OfxInter(None, motivo=motivo)
-    na_tela = ib.numero_no_texto(texto)
+    na_tela = inter_saldo.conta_do_cabecalho(cabecalho)[0]
     if not sessao.get("authorization"):
         return OfxInter(None, na_tela, SEM_SESSAO)
     resposta: dict = {}

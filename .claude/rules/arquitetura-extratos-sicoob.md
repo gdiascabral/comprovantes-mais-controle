@@ -101,19 +101,23 @@ paths:
   (print da Home). E `baixar_comprovantes/inter_saldo.py` lê o saldo ATUAL de
   uma conta Inter no perfil dela (`inter_baixar.pasta_do_perfil`): espera o
   QR (`esperar_login`), OUVE `GET cdpj-api…/cc/saldo/v3/` (`disponivel`) ou
-  repete o pedido de dentro da página, confere número E nome da empresa na
-  tela (`conferir_conta`) antes de usar o valor, e fotografa. O número da
-  conta na tela sai de `inter_baixar.numero_no_texto`, a MESMA regra de
-  `conta_da_pagina`. **Extrato completo como segunda fonte (29/10/2026)**:
+  repete o pedido de dentro da página, confere número E nome da empresa no
+  CABEÇALHO da tela (`texto_do_cabecalho` → `conferir_conta`) antes de usar o
+  valor, e fotografa. **Nunca a tela inteira (04/12/2026)**: sem o número no
+  ERP, a razão social esperada como contraparte de um Pix na lista conferia a
+  conta de OUTRA empresa, e o saldo e o print dela foram gravados trocados.
+  Cabeçalho ilegível (sem "Saldo", número e nome logo abaixo) = recusa; vale
+  para o saldo, o Autenticar e o OFX (`inter_ofx`).
+  **Extrato completo como segunda fonte (29/10/2026)**:
   uma conta PJ só mostra o saldo no extrato; sem saldo ou sem número na tela
   inicial, a leitura abre `URL_EXTRATO_COMPLETO`, ouve a resposta do BFF
   (`ROTA_EXTRATO_COMPLETO`), lê `balance.data.balances[DIGITAL_ACCOUNT].
   available` (`saldo_do_extrato`, `LidoInter.via` = "extrato") e confere a
-  conta pelo texto daquela tela. O gancho `extra(page, autorizacao, extrato)`
+  conta pelo cabeçalho daquela tela. O gancho `extra(page, autorizacao, extrato)`
   roda na MESMA sessão depois da conta conferida (o "Autenticar no banco"
   lista ali Pix, 2ª via e extrato); falha dele vai a `extra_erro` e não perde
   o saldo. Correções da revisão final (27/10): SEM o número no
-  ERP, só a razão social INTEIRA (linha da tela igual, normalizada) confere
+  ERP, só a razão social INTEIRA (o nome do cabeçalho, normalizado) confere
   — nome curto não; a conta é conferida ANTES do print (`_ler_na_pagina`;
   conta errada = sem print); `esperar_login(..., parar=)` corta a espera do
   QR (padrão: nunca, o Baixar comprovantes não muda); `SELETOR_MOSTRAR_SALDO`
