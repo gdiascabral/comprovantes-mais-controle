@@ -604,3 +604,14 @@ def test_cabecalho_que_nao_da_para_ler_vira_vazio():
         def evaluate(self, js, args=None):
             raise RuntimeError("navegando")
     assert m.texto_do_cabecalho(_Pagina()) == ""
+
+
+def test_numero_certo_e_razao_social_sem_o_tipo_confere():
+    """Com o número no ERP, o nome do cabeçalho sem o "LTDA" é a razão social
+    (como já valia sem o número), mesmo com o nome curto fora dela."""
+    tela = TELA.replace("EMPRESA FICTICIA LTDA", "EMPRESA FICTICIA SPE")
+    nomes, razoes = ("EF SPE", "EMPRESA FICTICIA SPE LTDA"), ("EMPRESA FICTICIA SPE LTDA",)
+    assert m.conferir_conta(tela, "123456789", nomes, razoes) == ""
+    assert "outra conta aberta" in m.conferir_conta(tela, "987654321", nomes, razoes)
+    outra = TELA.replace("EMPRESA FICTICIA LTDA", "EMPRESA FICTICIA 2 SPE")
+    assert "nome da empresa" in m.conferir_conta(outra, "123456789", nomes, razoes)

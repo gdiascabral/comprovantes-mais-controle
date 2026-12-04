@@ -235,7 +235,8 @@ def conferir_conta(cabecalho: str, numero_esperado: str, nomes, razoes=()) -> st
     número e empresa legíveis nele, recusa (`SEM_NUMERO`).
 
     Com o número do ERP: o número da tela tem de ser ele, e um dos `nomes`
-    tem de aparecer no nome da empresa. SEM o número do ERP (revisão de
+    tem de aparecer no nome da empresa (ou este ser uma das `razoes`, como
+    abaixo). SEM o número do ERP (revisão de
     dinheiro de 27/10/2026): o nome curto não basta — "EMPRESA X" também está dentro de
     "EMPRESA X 2 LTDA"; só vale o nome do cabeçalho IGUAL (normalizado) a uma
     das `razoes` sociais inteiras do cadastro — sem o tipo da empresa no fim
@@ -244,15 +245,16 @@ def conferir_conta(cabecalho: str, numero_esperado: str, nomes, razoes=()) -> st
     if not na_tela:
         return SEM_NUMERO
     esperado = _digitos(numero_esperado).lstrip("0")
+    inteiras = {sem_sufixo_legal(r) for r in razoes or () if (r or "").strip()}
+    inteiras.discard("")
+    e_a_razao = sem_sufixo_legal(empresa) in inteiras
     if not esperado:
-        inteiras = {sem_sufixo_legal(r) for r in razoes or () if (r or "").strip()}
-        inteiras.discard("")
-        return "" if sem_sufixo_legal(empresa) in inteiras else SEM_COMO_CONFERIR
+        return "" if e_a_razao else SEM_COMO_CONFERIR
     if _digitos(na_tela).lstrip("0") != esperado:
         return (f"a tela do Inter está na conta {na_tela}, e a desta linha do "
                 f"painel é {numero_esperado} — outra conta aberta, não leio")
     validos = [util.norm_espaco(n) for n in nomes or () if (n or "").strip()]
-    if validos:
+    if validos and not e_a_razao:
         tela = util.norm_espaco(empresa)
         if not any(n in tela for n in validos):
             return ("o nome da empresa na tela do Inter não é o desta conta ("
