@@ -71,7 +71,7 @@ esses perguntam a ela (`sicoob_ocupado` = o Baixar OFX OU a Prova). A Prova e
 o Baixar OFX perguntam um ao outro.
 
 **Inter**: o celular decide a conta no QR (medido em 29/10/2026), por isso o
-aviso "confira a empresa no celular" e a conferência da conta na tela ANTES
+aviso "confira a empresa no celular" e a conferência da conta no cabeçalho ANTES
 de pedir o OFX (`inter_saldo.conferir_conta`); o pedido sai de dentro da
 página com os três cabeçalhos da sessão (`inter_saldo.escutar_sessao`), a
 resposta é um `fileUrl` S3 baixado como download do próprio Chrome.

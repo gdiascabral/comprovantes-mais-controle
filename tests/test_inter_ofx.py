@@ -31,15 +31,21 @@ class _Download:
 
 
 class _Pag:
-    def __init__(self, texto=TELA, resposta=None, baixa=True):
+    def __init__(self, texto=TELA, resposta=None, baixa=True, cabecalho=None):
+        self.cabecalho = texto if cabecalho is None else cabecalho
         self.texto, self.resposta, self.baixa = texto, resposta or {"status": 200}, baixa
         self.pedidos = []
 
     def evaluate(self, js, args=None):
         if args is None:
             return self.texto
+        if args == inter_saldo.SELETOR_AREA_SALDO:
+            return self.cabecalho
         self.pedidos.append(args)
         return self.resposta
+
+    def wait_for_timeout(self, ms):
+        pass
 
     @contextmanager
     def expect_download(self, timeout=None):
@@ -75,6 +81,18 @@ def test_sem_numero_na_tela_nao_baixa(tmp_path):
     pag = _Pag(texto="Saldo\nR$ 1,00\nEMPRESA FICTICIA LTDA")
     r = _baixar(pag, tmp_path)
     assert r.arquivo is None and r.motivo == inter_saldo.SEM_NUMERO
+    assert pag.pedidos == []
+
+
+def test_nome_esperado_so_na_lista_de_pix_nao_baixa(tmp_path):
+    """04/12/2026: sem o número no ERP, a razão social que aparecia como
+    contraparte de um Pix conferia a conta de OUTRA empresa."""
+    cabecalho = "Saldo\nR$ 1,00\n987654321\nOUTRA FICTICIA SPE"
+    pag = _Pag(texto=cabecalho + "\nPix recebido\nEMPRESA FICTICIA LTDA\nR$ 5,00",
+               cabecalho=cabecalho)
+    r = m._baixar_na_pagina(pag, dict(SESSAO), "", ("EMPRESA FICTICIA",),
+                            ("EMPRESA FICTICIA LTDA",), INI, FIM, tmp_path / "a.ofx")
+    assert r.arquivo is None and r.motivo == inter_saldo.SEM_COMO_CONFERIR
     assert pag.pedidos == []
 
 
