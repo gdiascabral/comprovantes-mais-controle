@@ -9,6 +9,7 @@ liberação).
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from decimal import Decimal
 
 import util
@@ -546,6 +547,63 @@ def aviso_de_saldo_atrasado(segundos: float) -> str:
     return (f"os saldos do ERP foram lidos cerca de {minutos} min depois da lista dos "
             "pagamentos (a primeira tentativa falhou) — clique em «Reler só os "
             "lançamentos» antes de mandar aportes ou gerar o Excel do dia")
+
+
+AVISO_SEM_SISTEMA = (
+    "o Mais Controle não deu os saldos: a coluna do sistema ficou vazia e vale o saldo do "
+    "banco lido hoje (Prova de saldos, Sicoob). Conta sem saldo do banco fica sem saldo, e "
+    "sem aporte calculado, até você digitar. Para tentar só os saldos de novo, clique em "
+    "Buscar com as mesmas datas")
+
+
+# ------------------------------------------------- continuar de onde parou
+#: Até quando a leitura que ficou sem saldos serve para continuar. Passou
+#: disso, anexo trocado ou baixa feita no meio pesam mais que os 13 minutos.
+VALIDADE_DA_GUARDADA_MIN = 30
+
+
+@dataclass(frozen=True)
+class LeituraGuardada:
+    """Os pagamentos já lidos de uma busca que caiu DEPOIS deles (saldos ou
+    nuvem). Só leitura completa vira uma destas: a interrompida, nunca."""
+    periodo: object
+    leitura: object
+    pronta_em: object            # datetime do fim da leitura dos pagamentos
+
+
+def guardada_que_serve(guardada, periodo, agora):
+    """A `guardada` se dá para continuar dela, senão None: o mesmo período,
+    do mesmo dia e com no máximo `VALIDADE_DA_GUARDADA_MIN` minutos. Relógio
+    que voltou atrás também não serve."""
+    if guardada is None or guardada.periodo != periodo:
+        return None
+    if guardada.pronta_em.date() != agora.date():
+        return None
+    idade = (agora - guardada.pronta_em).total_seconds()
+    return guardada if 0 <= idade <= VALIDADE_DA_GUARDADA_MIN * 60 else None
+
+
+def pergunta_continuar(guardada) -> str:
+    return (f"Os pagamentos lidos às {guardada.pronta_em:%H:%M} estão guardados; só "
+            "faltaram os saldos.\n\n"
+            "Sim: continuar de onde parou (lê só os saldos).\n"
+            "Não: ler tudo de novo.\n\n"
+            f"O que mudou no Mais Controle depois das {guardada.pronta_em:%H:%M} não "
+            "aparece se você continuar. Se alguém lançou, alterou ou baixou algum "
+            "pagamento, escolha Não.")
+
+
+def aviso_de_continuada(hora: str) -> str:
+    return (f"os pagamentos são os lidos às {hora} (continuou de onde parou): o que mudou no "
+            "Mais Controle depois disso não aparece — clique em «Reler só os lançamentos» "
+            "antes de mandar aportes ou gerar o Excel do dia")
+
+
+def recado_da_guardada(guardada) -> str:
+    """No Registro, quando a busca cai com os pagamentos já lidos."""
+    return (f"Os pagamentos já lidos ficaram guardados (das {guardada.pronta_em:%H:%M}). "
+            "Clique de novo no mesmo botão, com as mesmas datas e sem fechar o app, para "
+            f"continuar de onde parou; vale por {VALIDADE_DA_GUARDADA_MIN} minutos.")
 
 
 def contas_ou_as_guardadas(ler, guardadas, *, erros, log=lambda msg: None):

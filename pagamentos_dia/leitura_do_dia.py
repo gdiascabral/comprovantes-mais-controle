@@ -56,6 +56,9 @@ class LeituraDosPagamentos:
     #: Uma frase com as leituras por IA da geração (feitas, do cache, falhas,
     #: custo estimado); vazia quando a IA está desligada ou nada foi para ela.
     ia_resumo: str = ""
+    #: "HH:MM" quando a tela CONTINUOU de uma busca que caiu nos saldos (a
+    #: lista é dessa hora, não de agora); vazio na leitura normal.
+    lida_as: str = ""
 
 
 class _Cronometro:

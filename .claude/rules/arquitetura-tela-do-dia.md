@@ -51,7 +51,7 @@ para um módulo puro, nunca para o frame** — a tela só tem a guarda por AST d
 | `autenticar_sicoob.py` | a leitura do Sicoob do Autenticar: contas com pendente, conta aberta conferida, comprovantes EFETIVADOS mês a mês, Pix enviados, pendências; HTML do comprovante só dos de mesmo valor; outro acesso |
 | `autenticar_na_tela.py` | o botão do cartão "Agendados a confirmar": recusas, thread `sicoob-autenticar`, pergunta do outro acesso |
 | `excel_do_dia.py` | passo 4: o MODELO.xlsx com os números da tela |
-| `erp_do_dia.py` | os saldos do ERP, sempre pelo Chrome do app |
+| `erp_do_dia.py` | os saldos do ERP, sempre pelo Chrome do app. Aba nova que não abre: pede pela aba dos pagamentos (04/12/2026). `ler_e_guardar` deixa a lista de contas do dia (sem saldo) em `contas_do_dia.json`; com ela, e algum banco lido hoje (Prova), o Buscar de HOJE que não consegue os saldos abre o dia com o sistema vazio e o saldo do banco (dono, 04/12/2026). Os pagamentos lidos ficam na memória por 30 min (`decisoes.LeituraGuardada`) e a próxima busca do mesmo período pergunta se continua |
 | `dia_de_trabalho.py` | o JSON do dia |
 | `decisoes.py` | o que a tela faria com `if`: "—" de conta sem saldo, movimento à mão válido, quando o Excel e os geradores recusam, quais operações seguram |
 | `conferencia.py` | passo 2 editável: eventos da nuvem → decisão por alvo (`dobrar`); liberar, desmarcar, editar, desfazer, remover à mão; validações (motivo, forma de pagar, reembolso, à mão); o "tem certeza?" (`pede_certeza`); o aviso de casamento do Anexar |

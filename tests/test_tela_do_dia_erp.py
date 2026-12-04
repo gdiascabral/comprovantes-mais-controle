@@ -22,8 +22,9 @@ class ApiDaAba:
         self._req_anexos = CAPTURA if capturado else None
         self.respostas, self.urls, self.garantiu, self._garante = respostas, [], False, garante
 
-    def _fetch_json(self, url, headers):
+    def _fetch_json(self, url, headers, prazo_ms=None):
         self.urls.append((url, headers))
+        self.prazo = prazo_ms
         for pedaco, corpo in self.respostas.items():
             if pedaco in url:
                 return corpo
@@ -86,7 +87,7 @@ def test_central_some_entre_as_leituras_nao_faz_login_http(monkeypatch):
     monkeypatch.setattr(erp_sessao, "central_ligado", lambda nome="principal": next(leituras))
     monkeypatch.setattr(erp_sessao, "_pedir", _nao_loga)
     monkeypatch.setattr(erp_sessao.Sessao, "de_login", _nao_loga)
-    api = ApiDaAba({})
+    api = ApiDaAba({}, capturado=False)      # sem cabeçalho a aba do robô não é tentada
     with pytest.raises(ErpError):
         erp_do_dia.ler_saldos(Cfg(), api)
     assert api.urls == []
@@ -211,6 +212,57 @@ def test_sessao_central_que_falha_duas_vezes_sobe_o_motivo_real():
     assert esquecidas == ["principal"]           # só UMA nova tentativa
 
 
+# ------------------- 04/12/2026: a aba dos pagamentos está viva, a nova não abre
+def _central_caido(tentativas, erro="não mostrou nem a área logada"):
+    def logar(cfg, log=print):
+        tentativas.append(1)
+        raise ErpError(erro)
+    return logar
+
+
+def _ler(api, logar, registro=None, diagnostico=None):
+    return erp_do_dia.ler_saldos(
+        Cfg(), api, central_ligado=lambda: True, logar=logar, esquecer=lambda n, s: None,
+        log=(registro if registro is not None else []).append,
+        diag=(diagnostico if diagnostico is not None else []).append)
+
+
+def test_aba_nova_que_nao_abre_le_pela_aba_dos_pagamentos():
+    tentativas, registro = [], []
+    api = ApiDaAba({"bank-accounts?": CONTAS, "balances?": SALDOS})
+    contas = _ler(api, _central_caido(tentativas), registro)
+    assert [(c.id, c.balance) for c in contas] == [("uuid-alfa", Decimal("1234.56"))]
+    assert tentativas == [1]                     # não abriu a segunda aba
+    assert registro == [erp_do_dia.PELA_ABA_DO_ROBO]
+    assert api.prazo                             # ERP mudo não prende a leitura
+
+
+def test_aba_dos_pagamentos_congelada_nao_prende_a_leitura():
+    """O `evaluate` numa aba congelada não volta nunca: pergunta com prazo antes."""
+    class Pagina:
+        def wait_for_function(self, _js, timeout):
+            assert timeout <= 10_000
+            raise TimeoutError("aba congelada")
+    api = ApiDaAba({"bank-accounts?": CONTAS, "balances?": SALDOS})
+    api.page = Pagina()
+    tentativas = []
+    with pytest.raises(ErpError, match="área logada"):
+        _ler(api, _central_caido(tentativas))
+    assert api.urls == [] and tentativas == [1, 1]
+
+
+@pytest.mark.parametrize("respostas", [
+    {"bank-accounts?": {"__erro": 401}},
+    {"bank-accounts?": CONTAS, "balances?": {}},               # nenhum saldo veio
+    {"bank-accounts?": {"items": [], "hasNextPage": False}},
+])
+def test_aba_dos_pagamentos_que_nao_traz_saldo_segue_para_a_central(respostas):
+    sessoes = iter([_SessaoQue(ErpError("primeira")), _SessaoQue()])
+    api = ApiDaAba(respostas)
+    assert _ler(api, lambda cfg, log=print: next(sessoes)) == ["conta"]
+    assert api.urls                              # a aba foi mesmo tentada
+
+
 def test_erro_que_nao_e_do_erp_nao_tenta_de_novo():
     sessoes = iter([_SessaoQue(ValueError("bug")), _SessaoQue()])
     esquecidas = []
@@ -249,3 +301,16 @@ def test_esquecer_central_fecha_so_a_que_falhou(monkeypatch):
     assert erp_sessao._CENTRAIS == {"principal": recriada}
     erp_sessao.esquecer_central("principal", recriada)
     assert erp_sessao._CENTRAIS == {} and fechadas == [recriada]
+
+
+def test_o_fetch_com_prazo_aborta_o_pedido_e_o_sem_prazo_fica_igual():
+    from anexar import mc_api
+    pedidos = []
+    api = type("A", (), {"_fetch_json": mc_api.MCApi._fetch_json})()
+    api.page = type("P", (), {"evaluate": lambda self, js, args: pedidos.append((js, args))})()
+    api._fetch_json("u", {})
+    api._fetch_json("u", {}, prazo_ms=60_000)
+    (js, args), (js_prazo, args_prazo) = pedidos
+    assert js == mc_api._JS_FETCH_JSON and "prazo" not in args
+    assert "({ url, headers, prazo })" in js_prazo and args_prazo["prazo"] == 60_000
+    assert "fetch(url, { headers, signal: AbortSignal.timeout(prazo) })" in js_prazo
