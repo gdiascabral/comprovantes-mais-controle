@@ -107,7 +107,8 @@ paths:
   ERP, a razão social esperada como contraparte de um Pix na lista conferia a
   conta de OUTRA empresa, e o saldo e o print dela foram gravados trocados.
   Cabeçalho ilegível (sem "Saldo", número e nome logo abaixo) = recusa; vale
-  para o saldo, o Autenticar e o OFX (`inter_ofx`).
+  para o saldo, o Autenticar, o OFX (`inter_ofx`) e o Baixar comprovantes
+  (`inter_baixar.conferir_empresa_aberta`, pela razão social, antes do 1º PDF).
   **Extrato completo como segunda fonte (29/10/2026)**:
   uma conta PJ só mostra o saldo no extrato; sem saldo ou sem número na tela
   inicial, a leitura abre `URL_EXTRATO_COMPLETO`, ouve a resposta do BFF
