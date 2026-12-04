@@ -17,6 +17,7 @@ import subprocess
 import threading
 import time
 import tkinter as tk
+from dataclasses import replace
 from threading import Event
 from tkinter import messagebox, ttk
 
@@ -52,7 +53,7 @@ from .agendamentos_na_tela import ConferenciaNaTela
 from .autenticar_na_tela import AutenticarNaTela
 from .pf_na_tela import AbaPF
 from .sicoob_na_tela import LeitorSicoob
-from .saldos_para_o_dia import BancosDoDia
+from .saldos_para_o_dia import BancosDoDia, tem_banco_lido
 from .valores import brl, de_float, ler_valor_editado
 
 px = widgets.px
@@ -150,6 +151,9 @@ class TelaDoDiaFrame(ttk.Frame):
         self._reembolsos_incluidos, self._incluidos_dia = set(), None
         self._autenticacoes = None       # o último "Autenticar no banco", para a releitura
         self._lendo_marca = False
+        # Os pagamentos já lidos de uma busca que caiu nos saldos (04/12/2026):
+        # só na memória, sobrevive ao `_limpar` e some quando a busca termina.
+        self._guardada = None
         self._build()
         self.after(150, self._drain)
 
@@ -722,6 +726,7 @@ class TelaDoDiaFrame(ttk.Frame):
         except ValueError as e:
             messagebox.showinfo("Pagamentos do dia", str(e))
             return
+        guardada = self._perguntar_se_continua(periodo)
         self._mostrar_datas(periodo, hoje)
         dias = dc.dias_a_lembrar(periodo, hoje)
         if dias:
@@ -733,7 +738,22 @@ class TelaDoDiaFrame(ttk.Frame):
         self.q.put(("ocupado", True))
         self.q.put(("status", f"Lendo {periodo.descrever()}..."))
         self.worker = self.anx.submeter("Pagamentos do dia — ler", self._t_ler,
-                                        periodo, dona=self)
+                                        periodo, False, guardada, dona=self)
+
+    def _perguntar_se_continua(self, periodo):
+        """A leitura guardada, se serve e a pessoa quer continuar dela; senão
+        None (lê tudo) e a guardada é jogada fora."""
+        guardada = dc.guardada_que_serve(self._guardada, periodo, datetime.datetime.now())
+        if guardada is not None:
+            if not messagebox.askyesno("Continuar de onde parou?",
+                                       dc.pergunta_continuar(guardada), default="no"):
+                guardada = None
+            elif dc.guardada_que_serve(guardada, periodo, datetime.datetime.now()) is None:
+                # A pergunta ficou aberta além da validade.
+                self._log("Os pagamentos guardados venceram: lendo tudo de novo.")
+                guardada = None
+        self._guardada = guardada
+        return guardada
 
     def reler_lancamentos(self):
         """Lê de novo SÓ os lançamentos (e a nuvem do dia, que decide sobre
@@ -752,6 +772,7 @@ class TelaDoDiaFrame(ttk.Frame):
         if self.anx.avisar_se_ocupado("os Pagamentos do dia", aba=self):
             return
         periodo = self.periodo
+        guardada = self._perguntar_se_continua(periodo)
         self._parar.clear()
         self._lista_ligada = False
         self._ligar_lista()
@@ -765,7 +786,7 @@ class TelaDoDiaFrame(ttk.Frame):
         self._log(f"\nRelendo os lançamentos e o saldo do sistema ({periodo.descrever()}); "
                   "o Sicoob e o Controle de aportes continuam os da última busca.")
         self.worker = self.anx.submeter("Pagamentos do dia — reler lançamentos", self._t_ler,
-                                        periodo, True, dona=self)
+                                        periodo, True, guardada, dona=self)
 
     def _mostrar_datas(self, periodo, hoje):
         """Os campos mostram o período que vai ser lido (o invertido sai
@@ -827,61 +848,98 @@ class TelaDoDiaFrame(ttk.Frame):
             b.configure(state="disabled")
         self.sicoob.ligar(False)
 
-    def _t_ler(self, periodo, so_lancamentos=False):
+    def _ler_os_pagamentos(self, api, base, periodo):
+        """A parte longa (10 a 15 min). None = não leu ou foi parada; o
+        recado já está no Registro."""
+        self.q.put(("status", "Lendo os pagamentos e os anexos..."))
+        try:
+            leitura = leitura_do_dia.ler_pagamentos(
+                api, periodo.inicio, periodo.fim,
+                abrir_historico=lambda: _historico(self._log),
+                carregar_mapas=_carregar_mapas,
+                cadastro_reembolso=reembolso.carregar(base),
+                regras_fornecedor=regras_pag.carregar_fornecedores(),
+                destacar=regras_pag.carregar_confirmar(),
+                log=self._log,
+                progresso=lambda f, t: self.q.put(("status", f"Lendo... {f}/{t}")),
+                cancelar=self._parar.is_set,
+                # Sem chave da API, None: tudo como antes (spec de 19/11/2026, parte 3).
+                ia=ia_do_dia.da_maquina(log=self._log))
+        except Exception as e:                              # noqa: BLE001
+            # Credenciais que a tela de Pagamentos não deu, lista que não
+            # carregou: o recado de sempre, e nada na tela.
+            self._log("\n" + widgets.recado_de_erro(e, "Não consegui ler os pagamentos."))
+            self.q.put(("status", "Não consegui ler os pagamentos — veja o Registro."))
+            return None
+        if leitura.interrompida:
+            self._log("\nLeitura interrompida — nada foi mostrado nem calculado. "
+                      "Busque de novo.")
+            self.q.put(("status", "Leitura interrompida — busque de novo."))
+            return None
+        return leitura
+
+    def _t_ler(self, periodo, so_lancamentos=False, guardada=None):
         """`so_lancamentos` = "Reler só os lançamentos": o saldo do sistema é
         relido junto (revisão de dinheiro, 10/11/2026: baixa feita no ERP
         entre as duas leituras tira o título do a pagar E muda o saldo; saldo
         velho com a pagar novo daria aporte mínimo baixo), mas o Sicoob e o
-        Controle de aportes não rodam de novo."""
+        Controle de aportes não rodam de novo.
+
+        `guardada` = os pagamentos de uma busca que caiu depois deles: não são
+        lidos de novo, e o aviso de saldo atrasado sai sempre."""
         comeco = time.time()
         try:
             base = util.pasta_base()
             cfg = load_config(base / "config.yaml")
             mapping = AccountMapping.load(base / "mapping.yaml")
             api = self.anx.garantir_sessao(self._log)
-            self.q.put(("status", "Lendo os pagamentos e os anexos..."))
-            try:
-                leitura = leitura_do_dia.ler_pagamentos(
-                    api, periodo.inicio, periodo.fim,
-                    abrir_historico=lambda: _historico(self._log),
-                    carregar_mapas=_carregar_mapas,
-                    cadastro_reembolso=reembolso.carregar(base),
-                    regras_fornecedor=regras_pag.carregar_fornecedores(),
-                    destacar=regras_pag.carregar_confirmar(),
-                    log=self._log,
-                    progresso=lambda f, t: self.q.put(("status", f"Lendo... {f}/{t}")),
-                    cancelar=self._parar.is_set,
-                    # Sem chave da API, None: tudo como antes (spec de 19/11/2026, parte 3).
-                    ia=ia_do_dia.da_maquina(log=self._log))
-            except Exception as e:                          # noqa: BLE001
-                # Credenciais que a tela de Pagamentos não deu, lista que não
-                # carregou: o recado de sempre, e nada na tela.
-                self._log("\n" + widgets.recado_de_erro(e, "Não consegui ler os pagamentos."))
-                self.q.put(("status", "Não consegui ler os pagamentos — veja o Registro."))
-                return
-            if leitura.interrompida:
-                self._log("\nLeitura interrompida — nada foi mostrado nem calculado. "
-                          "Busque de novo.")
-                self.q.put(("status", "Leitura interrompida — busque de novo."))
-                return
+            if guardada is None:
+                leitura = self._ler_os_pagamentos(api, base, periodo)
+                if leitura is None:
+                    return
+                self._guardada = dc.LeituraGuardada(periodo, leitura,
+                                                    datetime.datetime.now())
+            else:
+                leitura = guardada.leitura
+                self._log(f"\nContinuando de onde parou: pagamentos lidos às "
+                          f"{guardada.pronta_em:%H:%M}; agora só os saldos e a nuvem.")
+                # Chrome reaberto = api nova: a nuvem confere lançamentos por ela.
+                if not api.capturar_credenciais(self._log):
+                    raise RuntimeError("A tela de Pagamentos não carregou a lista no Chrome.")
             tempos = leitura_do_dia.resumo_dos_tempos(leitura.tempos)
             if tempos:
                 self._log(f"  Tempo da leitura: {tempos}")
             self.q.put(("status", "Lendo os saldos..."))
             # Saldo que falha não joga fora a leitura já feita (19/11/2026).
-            falhas, antes_do_saldo = [], time.time()
+            falhas, sem_sistema = [], False
+            # O saldo do dia é o do BANCO (dono, 30/11/2026), que a Prova já
+            # gravou; do ERP a tela só não vive sem a LISTA de contas. Com a
+            # de hoje guardada, uma tentativa basta e a falha não para o dia
+            # (dono, 04/12/2026: "já tem uma prova de saldo de hoje"). Só com
+            # banco lido hoje e o dia de trabalho sendo hoje; na releitura não:
+            # a tela de antes, com o saldo do sistema, continua valendo.
+            hoje = datetime.date.today()
+            conhecidas = (erp_do_dia.contas_de_hoje(base, hoje)
+                          if not so_lancamentos and periodo.fim == hoje
+                          and tem_banco_lido(RAIZ_SAIDA, hoje) else [])
 
             def _falhou(tentativa, erro):
                 falhas.append(tentativa)
-                self._saldo_falhou(tentativa, erro)
-            contas = dc.tentar_de_novo(
-                lambda: erp_do_dia.ler_saldos(cfg, api, log=self._log),
-                erros=(ErpError,), tentativas=TENTATIVAS_DO_SALDO,
-                cancelar=self._parar.is_set, ao_falhar=_falhou)
-            if falhas:
-                # Vai com os avisos da leitura: o `_receber_leitura` os escreve.
-                leitura.avisos.insert(
-                    0, dc.aviso_de_saldo_atrasado(time.time() - antes_do_saldo))
+                if not conhecidas:
+                    self._saldo_falhou(tentativa, erro)
+            try:
+                contas = dc.tentar_de_novo(
+                    lambda: erp_do_dia.ler_e_guardar(cfg, api, log=self._log),
+                    erros=(ErpError,), tentativas=1 if conhecidas else TENTATIVAS_DO_SALDO,
+                    cancelar=self._parar.is_set, ao_falhar=_falhou)
+            except ErpError as e:
+                if not conhecidas or self._parar.is_set():
+                    raise
+                contas, sem_sistema = conhecidas, True
+                util.log("tela_do_dia").info("Saldos do ERP não lidos; segui com as contas "
+                                             "guardadas de hoje e o saldo do banco (%s)", e)
+            guarda = self._guardada
+            atraso = (datetime.datetime.now() - guarda.pronta_em).total_seconds()
             self.q.put(("status", "Lendo a nuvem (liberações, à mão, agendados)..."))
             # Nuvem que falha não derruba a leitura: volta `erro`, a tela fica
             # como na entrega 1 e o passo 2 trava (falha fechada).
@@ -889,8 +947,20 @@ class TelaDoDiaFrame(ttk.Frame):
                                     api=api, registro=self._registro_nuvem(), log=self._log)
             # Como a Conciliação (`conciliacao/frame.py`): relativo à pasta base.
             modelo = base / cfg.caminhos.get("modelo", "MODELO.xlsx")
-            self.q.put(("leitura", (cfg, mapping, leitura, contas, ler_regras(modelo),
+            regras = ler_regras(modelo)
+            # Vão com os avisos da leitura: o `_receber_leitura` os escreve. Numa
+            # CÓPIA: a guardada pode ser entregue de novo e não junta avisos.
+            novos = [dc.AVISO_SEM_SISTEMA] if sem_sistema else []
+            if guardada is not None:
+                novos.append(dc.aviso_de_continuada(f"{guarda.pronta_em:%H:%M}"))
+            elif falhas and not sem_sistema:
+                novos.append(dc.aviso_de_saldo_atrasado(atraso))
+            leitura = replace(leitura, avisos=novos + list(leitura.avisos),
+                              lida_as=f"{guarda.pronta_em:%H:%M}" if guardada else "")
+            self.q.put(("leitura", (cfg, mapping, leitura, contas, regras,
                                     periodo, modelo, lido, so_lancamentos)))
+            if not sem_sistema:          # sem os saldos, o próximo Buscar ainda os pede
+                self._guardada = None
             total = time.time() - comeco
             self.q.put(("status", f"Leitura pronta em {util.fmt_dur(total)}."))
             self._log(f"  Leitura pronta em {util.fmt_dur(total)}.")
@@ -905,6 +975,8 @@ class TelaDoDiaFrame(ttk.Frame):
             # O recado amigável não dizia o motivo (21 e 22/10/2026): o tipo e
             # a mensagem no Registro, o traceback no diagnostico.log.
             self._log(dc.detalhe_do_erro(e))
+            if dc.guardada_que_serve(self._guardada, periodo, datetime.datetime.now()):
+                self._log(dc.recado_da_guardada(self._guardada))
             util.log("tela_do_dia").exception("Não consegui ler o dia")
             widgets.registrar_atividade("dia", "Leitura do dia", "erro", type(e).__name__,
                                         {"segundos": int(time.time() - comeco)})
@@ -919,7 +991,8 @@ class TelaDoDiaFrame(ttk.Frame):
         # A aba PF aproveita a lista de contas que o Buscar acabou de ler
         # (dono, 13/11/2026).
         try:
-            self.pf.receber_contas(self.contas_erp)
+            if any(c.balance is not None for c in self.contas_erp):
+                self.pf.receber_contas(self.contas_erp)
         except Exception as e:                              # noqa: BLE001
             self._log(f"[!] PF: não atualizei a lista de contas ({e!r})")
         self._lido_no_dia = datetime.date.today()
@@ -952,7 +1025,10 @@ class TelaDoDiaFrame(ttk.Frame):
                       "sobrescrito).")
         for aviso in self.leitura.avisos:
             self._log(f"[!] {aviso}")
-        self.mostrar_periodo(dc.periodo_na_tela(self.periodo, datetime.date.today()))
+        self.mostrar_periodo(
+            dc.periodo_na_tela(self.periodo, datetime.date.today())
+            + (f" · pagamentos lidos às {self.leitura.lida_as} (o que mudou depois não "
+               "aparece)" if self.leitura.lida_as else ""))
         self._montar_lista()
         self._recalcular()
         # Sem apuração (nenhum lançamento a pagar), planilha, HTML e Remessa

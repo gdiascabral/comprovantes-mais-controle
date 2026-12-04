@@ -346,7 +346,7 @@ class ControleAportesFrame(ttk.Frame):
             api = self.anx.garantir_sessao(self._log)
             # As contas do ERP são lidas mesmo sem conta no controle: é delas
             # que o formulário "+ Conta no controle…" oferece o nome.
-            contas_erp = erp_do_dia.ler_saldos(cfg, api, log=self._log)
+            contas_erp = erp_do_dia.ler_e_guardar(cfg, api, log=self._log)
             if not ativas:
                 self._log("Nenhuma conta no controle ainda. O dono acrescenta em "
                           "\"+ Conta no controle…\".")

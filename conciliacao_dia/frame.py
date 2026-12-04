@@ -221,7 +221,7 @@ class ConciliacaoDiaFrame(ttk.Frame):
             cfg = load_config(base / "config.yaml")
             mapping = AccountMapping.load(base / "mapping.yaml")
             api = self.anx.garantir_sessao(self._log)
-            contas = erp_do_dia.ler_saldos(cfg, api, log=self._log)
+            contas = erp_do_dia.ler_e_guardar(cfg, api, log=self._log)
             cadastros = _carregar_cadastros()
             self.q.put(("leitura", (cfg, mapping, contas, cadastros)))
             self.q.put(("status", f"{len(contas)} contas lidas do Mais Controle."))

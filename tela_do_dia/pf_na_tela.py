@@ -239,7 +239,7 @@ class AbaPF:
             base = util.pasta_base()
             cfg = load_config(base / "config.yaml")
             api = tela.anx.garantir_sessao(log)
-            contas = erp_do_dia.ler_saldos(cfg, api, log=log)
+            contas = erp_do_dia.ler_e_guardar(cfg, api, log=log)
             self.q.put(("contas_lidas", contas))
             n = len(html_pf.contas_da_aba(c.name for c in contas))
             log(f"PF: {n} conta(s) PF e Moura Dantas no ERP.")
@@ -300,7 +300,7 @@ class AbaPF:
             # A lista de contas que falha não impede o HTML quando já há uma
             # guardada (19/11/2026); na primeira vez (todas), a falha sobe.
             contas, guardadas = dc.contas_ou_as_guardadas(
-                lambda: contas_do_erp(erp_do_dia.ler_saldos(cfg, api, log=log)),
+                lambda: contas_do_erp(erp_do_dia.ler_e_guardar(cfg, api, log=log)),
                 ler_cache(base)["contas"] if escolhidas is not None else [],
                 erros=(ErpError,), log=log)
             da_aba = html_pf.contas_da_aba(c["nome"] for c in contas)

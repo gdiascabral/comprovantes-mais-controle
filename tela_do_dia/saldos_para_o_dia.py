@@ -209,6 +209,15 @@ def guardar(raiz_saida, data: _dt.date, contas, sicoob: dict, inter: dict, log=p
             log(f"[!] não consegui guardar o saldo da Caixa para o Pagamentos do dia ({e})")
 
 
+def tem_banco_lido(raiz_saida, data: _dt.date) -> bool:
+    """Algum saldo de banco (Sicoob, Inter ou Caixa) já foi lido em `data`?"""
+    from . import autenticar_inter as ai
+    sicoob = ss.ler(ss.caminho(raiz_saida, data), data)[0]
+    return (any(c.saldo is not None for c in getattr(sicoob, "contas", {}).values())
+            or bool(ler_inter(ai.caminho_dos_saldos(raiz_saida, data), data))
+            or bool(ler_caixa(caminho_da_caixa(raiz_saida, data), data)))
+
+
 class BancosDoDia:
     """O Inter e a Caixa dos arquivos do dia na tela do Pagamentos do dia. Os
     arquivos e o cadastro (linha → login/CNPJ) são relidos quando o Buscar

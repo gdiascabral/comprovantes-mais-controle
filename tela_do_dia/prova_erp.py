@@ -241,7 +241,7 @@ def ler(anx, cfg, mapping, contas, pasta, *, log=print, parar=lambda: False,
     linhas (nunca saldo zero) e nenhuma aba é aberta."""
     if ler_saldos is None:
         from . import erp_do_dia
-        ler_saldos = erp_do_dia.ler_saldos
+        ler_saldos = erp_do_dia.ler_e_guardar
     try:
         # A sessão também é do ERP: se ela falhar, é motivo em todas as
         # linhas, e não uma exceção que derrubaria a prova inteira.

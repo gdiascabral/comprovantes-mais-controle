@@ -55,6 +55,12 @@ _JS_FETCH_JSON = """async ({ url, headers }) => {
   return await r.json();
 }"""
 
+#: O mesmo pedido, com prazo: separado porque o de cima tem de ser igual ao de
+#: `erp/pagina.py` (`tests/test_erp.py`).
+_JS_FETCH_JSON_COM_PRAZO = _JS_FETCH_JSON.replace(
+    "({ url, headers })", "({ url, headers, prazo })").replace(
+    "{ headers });", "{ headers, signal: AbortSignal.timeout(prazo) });")
+
 #: A página do ERP navegou entre o pedido e a resposta (ver `_fetch_json`).
 #: "browser has been closed" não entra: é navegador morto, não corrida.
 CORRIDA_DE_NAVEGACAO = ("Failed to fetch", "Execution context was destroyed")
@@ -413,22 +419,28 @@ class MCApi:
         return ""
 
     # ------------------------------------------------------------ fetch
-    def _fetch_json(self, url: str, headers: dict):
+    def _fetch_json(self, url: str, headers: dict, prazo_ms: int | None = None):
         """Faz a chamada de dentro da página logada (mesma origem/cookies/UA).
 
         A página que navega no meio do pedido (o login principal entrando de
         novo, 10/11/2026: "TypeError: Failed to fetch" no Buscar dos
         Pagamentos do dia logo depois de o app atualizar) corta o `fetch` ou
         mata o contexto do `evaluate`. É GET: repete UMA vez, depois de uma
-        espera curta, como `guias/painel.py` já faz com a mesma corrida."""
+        espera curta, como `guias/painel.py` já faz com a mesma corrida.
+
+        `prazo_ms`: aborta o `fetch` que o ERP não responde (o `evaluate` não
+        tem prazo próprio). Sem ele, como sempre."""
         args = {"url": url, "headers": headers}
+        js = _JS_FETCH_JSON
+        if prazo_ms:
+            js, args["prazo"] = _JS_FETCH_JSON_COM_PRAZO, prazo_ms
         try:
-            return self.page.evaluate(_JS_FETCH_JSON, args)
+            return self.page.evaluate(js, args)
         except Exception as e:                              # noqa: BLE001
             if not any(t in str(e) for t in CORRIDA_DE_NAVEGACAO):
                 raise
             self.page.wait_for_timeout(ESPERA_CORRIDA_MS)
-            return self.page.evaluate(_JS_FETCH_JSON, args)
+            return self.page.evaluate(js, args)
 
     # ------------------------------------------------------------ pagos
     def _consulta_pagos(self, filtros: list[tuple[str, str]]) -> tuple[str, dict]:
