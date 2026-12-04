@@ -480,8 +480,8 @@ class ComprovantesFrame(ttk.Frame):
         self.q.put(("log", f"Inter: {len(do_inter)} conta(s), um login cada. Confira a "
                            "empresa escolhida no app do celular antes de ler cada QR."))
         from conciliacao_dia.extratos_inter_mes import nomes_do_login
-        from tela_do_dia.prova_na_tela import _carregar_cadastros
-        _, empresas, _ = _carregar_cadastros()
+        from extratos_sicoob import sicoob_contas
+        empresas = sicoob_contas.carregar().empresas
         for i, c in enumerate(do_inter, start=1):
             if self._parar.is_set():
                 self._marcar_parados(do_inter[i - 1:])

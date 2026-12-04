@@ -98,9 +98,9 @@ def test_a_aba_manda_a_razao_social_da_empresa_da_linha(monkeypatch, tmp_path):
     from types import SimpleNamespace as NS
 
     from baixar_comprovantes import comprovantes_frame as cf
-    from tela_do_dia import prova_na_tela
+    from extratos_sicoob import sicoob_contas
     empresas = [NS(nome="ALFA", razao_social=RAZAO), NS(nome="BETA", razao_social="BETA LTDA")]
-    monkeypatch.setattr(prova_na_tela, "_carregar_cadastros", lambda: (None, empresas, []))
+    monkeypatch.setattr(sicoob_contas, "carregar", lambda: NS(empresas=empresas))
     vistos = []
     monkeypatch.setattr(m, "baixar", lambda conta, *a, razoes=(), **k: (
         vistos.append((conta, razoes)), m.Resultado(conta=conta, motivo="outra empresa"))[1])
