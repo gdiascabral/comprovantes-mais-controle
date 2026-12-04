@@ -541,7 +541,33 @@ def baixar_da_pagina(page, pasta: Path, resultado: Resultado,
     return resultado
 
 
-def baixar(conta: str, inicio: str, fim: str, pasta, *,
+SEM_RAZAO = ("a razão social desta empresa não está no cadastro, e sem ela não dá "
+             "para conferir de quem é a conta aberta no Inter — nada foi baixado")
+
+
+def conferir_empresa_aberta(page, conta: str, razoes) -> str:
+    """"" quando a conta aberta é a da empresa pedida; senão, o porquê.
+
+    No Inter quem decide a conta é o celular que lê o QR, não o perfil do
+    Chrome: com outra empresa escolhida, os comprovantes dela cairiam no lote
+    desta. Só o cabeçalho prova (`inter_saldo.conferir_conta`); ilegível na
+    tela inicial, o do extrato completo é a segunda fonte, como no saldo."""
+    from . import inter_saldo as s       # dentro: é ele quem importa este módulo
+    for url in (URL_LOGIN, s.URL_EXTRATO_COMPLETO):
+        s._abrir(page, url)
+        cabecalho = s.texto_do_cabecalho(page)
+        motivo = s.conferir_conta(cabecalho, "", (), razoes)
+        if motivo != s.SEM_NUMERO:
+            break
+    if motivo == s.SEM_COMO_CONFERIR:
+        aberta = s.conta_do_cabecalho(cabecalho)[1]
+        return (f"a conta aberta no Inter é da {aberta}, e não da {conta} — leia o QR "
+                "com a empresa certa escolhida no app do celular (se for a certa, "
+                "confira a razão social no cadastro). Nada foi baixado")
+    return motivo
+
+
+def baixar(conta: str, inicio: str, fim: str, pasta, *, razoes=(),
            log=print, headless: bool = False,
            tambem_2via: bool = True) -> Resultado:
     """Os comprovantes de UMA conta do Inter. Um QR, dois passes, uma pasta.
@@ -560,6 +586,10 @@ def baixar(conta: str, inicio: str, fim: str, pasta, *,
     seletores de classe gerada, e os 2 s de pausa por clique. O caminho pela
     tela está em `0b9303d`, se um dia a API mudar de forma.
 
+    `razoes` são as razões sociais da empresa no cadastro: a conta aberta é
+    conferida por elas ANTES do primeiro download (`conferir_empresa_aberta`).
+    Sem nenhuma, nem o QR é pedido.
+
     Não levanta por conta que falhou: o desfecho vem no `Resultado`, porque a
     fila da aba (fase 4) precisa seguir para a próxima conta.
     """
@@ -570,6 +600,10 @@ def baixar(conta: str, inicio: str, fim: str, pasta, *,
         inicio, fim = conferir_periodo(inicio, fim)
     except InterFalhou as e:
         resultado.motivo = str(e)
+        return resultado
+    razoes = [r for r in razoes or () if (r or "").strip()]
+    if not razoes:
+        resultado.motivo = SEM_RAZAO
         return resultado
 
     destino = Path(pasta)
@@ -593,6 +627,9 @@ def baixar(conta: str, inicio: str, fim: str, pasta, *,
         try:
             page.goto(URL_LOGIN)
             esperar_login(page, log=log)
+            motivo = conferir_empresa_aberta(page, conta, razoes)
+            if motivo:
+                raise InterFalhou(motivo)
 
             # O extrato precisa ser ABERTO mesmo usando a API: é a página que
             # carrega a sessão no cabeçalho, e é do cabeçalho de uma chamada

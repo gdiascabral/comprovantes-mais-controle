@@ -477,7 +477,11 @@ class ComprovantesFrame(ttk.Frame):
         if self._parar.is_set():
             self._marcar_parados(do_inter)
             return
-        self.q.put(("log", f"Inter: {len(do_inter)} conta(s), um login cada."))
+        self.q.put(("log", f"Inter: {len(do_inter)} conta(s), um login cada. Confira a "
+                           "empresa escolhida no app do celular antes de ler cada QR."))
+        from conciliacao_dia.extratos_inter_mes import nomes_do_login
+        from extratos_sicoob import sicoob_contas
+        empresas = sicoob_contas.carregar().empresas
         for i, c in enumerate(do_inter, start=1):
             if self._parar.is_set():
                 self._marcar_parados(do_inter[i - 1:])
@@ -486,9 +490,12 @@ class ComprovantesFrame(ttk.Frame):
             self.q.put(("situacao", (chave, "qr", {})))
             self.q.put(("progresso", (i, len(do_inter))))
             self.q.put(("log", f"\nInter — {c['conta']}: escaneie o QR."))
-            r = inter.baixar(c["conta"], inicio, fim, destino,
+            _, razoes = nomes_do_login(
+                contas_inter.ContaInter(c["conta"], c["empresa"]), empresas)
+            r = inter.baixar(c["conta"], inicio, fim, destino, razoes=razoes,
                              log=lambda m: self.q.put(("log", m)))
             if not r.ok:
+                self.q.put(("log", f"  ⚠ Inter {c['conta']}: {r.motivo}"))
                 self.q.put(("situacao", (chave, "erro", {"motivo": r.motivo})))
             elif not r.baixados:
                 self.q.put(("situacao", (chave, "vazio", {})))
