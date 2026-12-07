@@ -1064,11 +1064,15 @@ paths:
   autorização fica no TÍTULO; `anotar` põe `parcela["autorizacao_vale"]`
   (`autorizacao_vale`) e `nivel.autorizacao_libera` só aceita título parcelado
   com ela `True`. Cobre a PRIMEIRA parcela a vencer enquanto nenhuma foi paga;
-  a seguinte só com autorização NOVA — o dia em que o arquivo subiu
-  (`Last-Modified` do S3, `MCApi.data_do_anexo`, lido por
-  `leitura_do_dia.datas_das_autorizacoes` só nos títulos com parcela paga)
-  depois do `dateOfPayment` da anterior. Falha fechada em tudo: lista
-  incompleta, ordem e vencimento discordando, campo ou data faltando. Sem o
+  a k-ésima só com pelo menos k arquivos de autorização no título e um deles
+  enviado DEPOIS do `dateOfPayment` da anterior — o dia do envio é o
+  `Last-Modified` do S3 (`MCApi.data_do_anexo`, lido por
+  `leitura_do_dia.datas_das_autorizacoes` só nos títulos com parcela paga).
+  Só a data não bastava (revisão de dinheiro, 07/12/2026): a data da baixa é
+  digitada e a folha da 1ª anexada depois de paga pareceria nova. Falha
+  fechada em tudo: lista incompleta, ordem e vencimento discordando, campo ou
+  data faltando, data de pagamento em número (epoch), item em `paids`. Risco
+  que fica: a MESMA folha anexada de novo conta como autorização nova. Sem o
   título lido (Remessa/Retorno), continua segurando. Substituiu a ideia de
   27/11 ("só a última em aberto"), que liberaria a 2ª parcela com a mesma
   autorização da 1ª. Testes: `tests/test_autorizacao_primeira_parcela.py`.

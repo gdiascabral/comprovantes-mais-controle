@@ -23,8 +23,10 @@ def _p(i, ordem, venc, pago=False, valor=100.0, pago_em=None):
             "dateOfPayment": pago_em}
 
 
-def _vale(titulo, id_parcela, total=2, data=None):
-    return parcelas.autorizacao_vale(titulo, id_parcela, total, data)
+def _vale(titulo, id_parcela, total=2, data=None, datas=None):
+    if datas is None:
+        datas = [date(2026, 11, 20), data] if data else []
+    return parcelas.autorizacao_vale(titulo, id_parcela, total, datas)
 
 
 def _dois(pago1=False, pago_em=None):
@@ -116,7 +118,7 @@ def test_do_meio_com_a_ultima_ainda_em_aberto():
     t = {"installments": [_p("a", 0, "2026-10-01", True, pago_em="2026-10-01"),
                           _p("b", 1, "2026-11-01"), _p("c", 2, "2026-12-01")]}
     assert _vale(t, "b", total=3, data=date(2026, 10, 20)) is True
-    assert _vale(t, "c", total=3, data=date(2026, 10, 20)) is False
+    assert _vale(t, "c", total=3, datas=[date(2026, 9, 1), date(2026, 10, 20), date(2026, 10, 21)]) is False
 
 
 # --------------------------------------------------------------- anotar
@@ -132,7 +134,7 @@ def test_anotar_poe_a_marca_na_parcela():
     assert _anotar(_dois(), "a") == {"numero": 1, "total": 2, "autorizacao_vale": True}
     assert _anotar(_dois(), "b")["autorizacao_vale"] is False
     t = _dois(pago1=True, pago_em="2026-12-04")
-    assert _anotar(t, "b", datas={"T": date(2027, 1, 5)})["autorizacao_vale"] is True
+    assert _anotar(t, "b", datas={"T": [date(2026, 12, 1), date(2027, 1, 5)]})["autorizacao_vale"] is True
     assert _anotar(t, "b")["autorizacao_vale"] is False
 
 
@@ -220,7 +222,7 @@ def test_datas_so_dos_titulos_com_parcela_paga_e_so_das_autorizacoes():
     titulos = {"T1": _dois(pago1=True, pago_em="2026-12-04"), "T2": _dois()}
     anexos = {"T1": [AUT1, AUT2, NOTA], "T2": [AUT1]}
     api = _Api({"https://x/aut1": date(2026, 12, 1), "https://x/aut2": date(2027, 1, 5)})
-    assert ld.datas_das_autorizacoes(api, titulos, anexos, {}) == {"T1": date(2027, 1, 5)}
+    assert ld.datas_das_autorizacoes(api, titulos, anexos, {}) == {"T1": [date(2026, 12, 1), date(2027, 1, 5)]}
     assert sorted(api.pedidos) == ["https://x/aut1", "https://x/aut2"]
 
 
@@ -251,3 +253,43 @@ def test_remontar_leva_as_datas_ate_a_parcela():
     finally:
         parcelas.anotar = orig
     assert chamadas == [{"T": date(2027, 1, 1)}]
+
+
+# ------------------------------------------ revisão de dinheiro, 07/12/2026
+def test_seguinte_com_uma_autorizacao_so_nao_vale_mesmo_mais_nova():
+    """A folha da 1ª anexada depois de paga, ou a baixa com a data do
+    vencimento: um arquivo só nunca libera a 2ª parcela."""
+    t = _dois(pago1=True, pago_em="2026-11-30")
+    assert _vale(t, "b", datas=[date(2026, 12, 2)]) is False
+    assert _vale(t, "b", datas=[date(2026, 11, 28), date(2026, 12, 2)]) is True
+
+
+def test_seguinte_com_duas_autorizacoes_antigas_nao_vale():
+    t = _dois(pago1=True, pago_em="2026-12-04")
+    assert _vale(t, "b", datas=[date(2026, 12, 1), date(2026, 12, 4)]) is False
+
+
+def test_terceira_parcela_pede_tres_autorizacoes():
+    t = {"installments": [_p("a", 0, "2026-10-01", True, pago_em="2026-10-01"),
+                          _p("b", 1, "2026-11-01", True, pago_em="2026-11-01"),
+                          _p("c", 2, "2026-12-01")]}
+    assert _vale(t, "c", total=3, datas=[date(2026, 9, 1), date(2026, 11, 20)]) is False
+    assert _vale(t, "c", total=3,
+                 datas=[date(2026, 9, 1), date(2026, 10, 20), date(2026, 11, 20)]) is True
+
+
+def test_data_do_pagamento_em_numero_segura():
+    """Epoch de meia-noite UTC viraria o dia anterior em Brasília."""
+    t = _dois(pago1=True, pago_em=1796256000000)          # 2026-12-03T00:00Z
+    assert _vale(t, "b", datas=[date(2026, 11, 1), date(2026, 12, 3)]) is False
+    t = _dois(pago1=True, pago_em=0)
+    assert _vale(t, "b", datas=[date(2026, 11, 1), date(2026, 12, 3)]) is False
+
+
+def test_baixa_de_zero_reais_nao_e_sem_pagamento():
+    t = _dois()
+    t["installments"][0]["paids"] = [{"value": 0.0}]
+    assert _vale(t, "a") is False
+    t = _dois()
+    t["installments"][0]["paids"] = []
+    assert _vale(t, "a") is True

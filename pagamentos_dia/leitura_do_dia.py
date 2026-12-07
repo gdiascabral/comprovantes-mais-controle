@@ -259,12 +259,12 @@ def ler_titulos_no_erp(api, tpids, log=print, cancelar=lambda: False,
 
 
 def datas_das_autorizacoes(api, titulos, anexos, textos, log=print) -> dict:
-    """`{tradePayableId: dia}` em que subiu a autorização de pagamento mais
-    nova, só dos títulos parcelados com alguma parcela PAGA — é só ali que a
+    """`{tradePayableId: [dia]}` em que subiu cada arquivo de autorização de
+    pagamento, só dos títulos parcelados com alguma parcela PAGA — é só ali que a
     data decide (`parcelas.autorizacao_vale`: a parcela seguinte aceita só
     autorização enviada depois do pagamento da anterior). Falha fechada: o
-    anexo cuja data não se leu fica de fora, e o título sem data nenhuma não
-    entra (a seguinte continua segurando)."""
+    anexo cuja data não se leu fica de fora (conta a menos), e o título sem
+    data nenhuma não entra (a seguinte continua segurando)."""
     ler = getattr(api, "data_do_anexo", None)
     if ler is None:
         return {}
@@ -285,7 +285,7 @@ def datas_das_autorizacoes(api, titulos, anexos, textos, log=print) -> dict:
             if dia is not None:
                 lidas.append(dia)
         if lidas:
-            datas[str(tpid)] = max(lidas)
+            datas[str(tpid)] = sorted(lidas)
     return datas
 
 

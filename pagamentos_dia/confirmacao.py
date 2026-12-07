@@ -89,7 +89,7 @@ class Entradas:
     #: pela `leitura_do_dia` (spec de 19/11/2026). None — o padrão e o caso da
     #: Remessa — não anota parcela nenhuma.
     parcelas_erp: dict | None = None
-    #: `{tradePayableId: dia em que subiu a autorização mais nova}` dos títulos
+    #: `{tradePayableId: [dia em que subiu cada autorização]}` dos títulos
     #: parcelados com parcela já paga (`leitura_do_dia.datas_das_autorizacoes`).
     #: É o que deixa a parcela SEGUINTE aceitar uma autorização nova
     #: (`parcelas.autorizacao_vale`). Vazio: a seguinte continua segurando.

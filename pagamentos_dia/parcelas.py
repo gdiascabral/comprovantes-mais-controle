@@ -64,8 +64,8 @@ def anotar(resultado, selecionados, parcelas_erp, overviews, datas_autorizacao=N
     lançamento tem, e um título de uma parcela não vira "parcela k de N".
 
     Em título parcelado põe também `parcela["autorizacao_vale"]`
-    (`autorizacao_vale`), com a data da autorização mais nova do título em
-    `datas_autorizacao` (`{tradePayableId: date}`)."""
+    (`autorizacao_vale`), com os dias em que subiu cada autorização do título
+    em `datas_autorizacao` (`{tradePayableId: [date]}`)."""
     por_id = {str(i.get("id")): i for i in selecionados or () if i.get("id")}
     for regs in (getattr(resultado, "contas", None) or {}).values():
         for r in regs:
@@ -85,7 +85,7 @@ def anotar(resultado, selecionados, parcelas_erp, overviews, datas_autorizacao=N
                                 "total": total,
                                 "autorizacao_vale": bool(titulo) and autorizacao_vale(
                                     titulo, item.get("id"), total,
-                                    (datas_autorizacao or {}).get(tpid))}
+                                    (datas_autorizacao or {}).get(tpid) or ())}
     return resultado
 
 
@@ -118,19 +118,35 @@ def _paga_por_inteiro(p: dict) -> bool:
 
 
 def _sem_pagamento(p: dict) -> bool:
+    """Nenhuma baixa: nem `paid`, nem valor pago, nem item em `paids` — a
+    baixa de R$ 0,00 deixa `paid` False e o pago zerado (revisão de dinheiro,
+    07/12/2026; `baixa_pelo_arquivo` já olha `paids`)."""
     pago = _num(p, "sumOfPaidValues")
     return (p.get("paid") is False and not p.get("markedAsPaid")
-            and pago is not None and abs(pago) < 0.005)
+            and pago is not None and abs(pago) < 0.005 and not p.get("paids"))
 
 
-def autorizacao_vale(titulo, id_parcela, total: int, data_autorizacao=None) -> bool:
+def _dia_em_texto(valor):
+    """A data só quando vem em TEXTO (ISO ou dd/mm/aaaa). Número (epoch) vira
+    desconhecido: `para_data` o converte no fuso da máquina, e meia-noite UTC
+    cai no dia anterior — a autorização do mesmo dia pareceria nova (revisão
+    de dinheiro, 07/12/2026)."""
+    return relatorio.para_data(valor) if isinstance(valor, str) else None
+
+
+def autorizacao_vale(titulo, id_parcela, total: int, datas_autorizacao=()) -> bool:
     """A autorização anexada ao título cobre ESTA parcela? (dono, 04/12/2026)
 
     A autorização fica no título, não na parcela: sem regra, a mesma folha
     pagaria todas. Cobre:
     - a PRIMEIRA parcela a vencer, enquanto nenhuma do título foi paga;
-    - a parcela seguinte só com autorização NOVA: `data_autorizacao` (o dia em
-      que o arquivo mais novo subiu) DEPOIS do pagamento da parcela anterior.
+    - a parcela seguinte só com autorização NOVA. `datas_autorizacao` são os
+      dias em que cada arquivo de autorização do título subiu; a k-ésima
+      parcela pede pelo menos k arquivos e um deles DEPOIS do pagamento da
+      anterior. Só a data não basta: a da baixa é digitada (pode ser a do
+      vencimento, antes do pagamento real) e a folha da 1ª anexada depois de
+      paga, "para registro", pareceria nova (revisão de dinheiro, 07/12/2026).
+      Fica o caso da MESMA folha anexada de novo, que conta como nova.
 
     Falha fechada (revisão de dinheiro de 27/11/2026): a lista tem as `total`
     parcelas; ordem e vencimento concordam (vencimento estritamente menor que
@@ -157,7 +173,8 @@ def autorizacao_vale(titulo, id_parcela, total: int, data_autorizacao=None) -> b
         return True
     if not all(_paga_por_inteiro(p) for p in antes):
         return False
-    pagos_em = [relatorio.para_data(p.get("dateOfPayment")) for p in antes]
-    if data_autorizacao is None or any(d is None for d in pagos_em):
+    pagos_em = [_dia_em_texto(p.get("dateOfPayment")) for p in antes]
+    datas = [d for d in (datas_autorizacao or ()) if d is not None]
+    if any(d is None for d in pagos_em) or len(datas) < k + 1:
         return False
-    return data_autorizacao > max(pagos_em)
+    return any(d > max(pagos_em) for d in datas)
