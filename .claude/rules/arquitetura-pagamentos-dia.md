@@ -1059,6 +1059,19 @@ paths:
   `anotar` depois da divisão em boletos; linha dividida (`parte`) não vira
   parcela. Título que não leu: `{"numero": None, "total": N}` e a linha vai
   para "Não li". Testes: `tests/test_parcelas.py`.
+  **A autorização de pagamento em título parcelado** (dono, 04/12/2026: medição
+  em 2x, nada pago, só "PAGAMENTO AUTORIZADO" anexado, saía "Não li"). A
+  autorização fica no TÍTULO; `anotar` põe `parcela["autorizacao_vale"]`
+  (`autorizacao_vale`) e `nivel.autorizacao_libera` só aceita título parcelado
+  com ela `True`. Cobre a PRIMEIRA parcela a vencer enquanto nenhuma foi paga;
+  a seguinte só com autorização NOVA — o dia em que o arquivo subiu
+  (`Last-Modified` do S3, `MCApi.data_do_anexo`, lido por
+  `leitura_do_dia.datas_das_autorizacoes` só nos títulos com parcela paga)
+  depois do `dateOfPayment` da anterior. Falha fechada em tudo: lista
+  incompleta, ordem e vencimento discordando, campo ou data faltando. Sem o
+  título lido (Remessa/Retorno), continua segurando. Substituiu a ideia de
+  27/11 ("só a última em aberto"), que liberaria a 2ª parcela com a mesma
+  autorização da 1ª. Testes: `tests/test_autorizacao_primeira_parcela.py`.
 
 - `pagamentos_dia/leitura_ia.py` + `ia_do_dia.py` + `cliente_anthropic.py` +
   `chave_ia.py` — **leitura por IA de anexo escrito à mão** (spec de

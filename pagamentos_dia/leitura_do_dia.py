@@ -258,6 +258,37 @@ def ler_titulos_no_erp(api, tpids, log=print, cancelar=lambda: False,
     return lidos
 
 
+def datas_das_autorizacoes(api, titulos, anexos, textos, log=print) -> dict:
+    """`{tradePayableId: dia}` em que subiu a autorização de pagamento mais
+    nova, só dos títulos parcelados com alguma parcela PAGA — é só ali que a
+    data decide (`parcelas.autorizacao_vale`: a parcela seguinte aceita só
+    autorização enviada depois do pagamento da anterior). Falha fechada: o
+    anexo cuja data não se leu fica de fora, e o título sem data nenhuma não
+    entra (a seguinte continua segurando)."""
+    ler = getattr(api, "data_do_anexo", None)
+    if ler is None:
+        return {}
+    datas = {}
+    for tpid, titulo in (titulos or {}).items():
+        parcelas_do_titulo = (titulo or {}).get("installments") or []
+        if not any(isinstance(p, dict) and p.get("paid") for p in parcelas_do_titulo):
+            continue
+        lidas = []
+        for f in (anexos or {}).get(str(tpid)) or []:
+            if not relatorio.eh_autorizacao(f, textos):
+                continue
+            try:
+                dia = ler(f.get("downloadUrl") or "")
+            except Exception as e:                           # noqa: BLE001
+                log(f"não li a data de uma autorização ({e}): a parcela segue segurada")
+                dia = None
+            if dia is not None:
+                lidas.append(dia)
+        if lidas:
+            datas[str(tpid)] = max(lidas)
+    return datas
+
+
 #: O que, mudando no ERP no meio da leitura, muda o que a linha paga.
 _CAMPOS_QUE_PAGAM = ("remainingValue", "sumOfPaidValues", "plannedDate", "paid",
                      "paidTo", "paidToBankAccount", "documentNumber", "description",
@@ -479,6 +510,8 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
     entradas.parcelas_erp = {**ja_lidos, **ler_titulos_no_erp(
         api, [t for t in parcelados if t not in ja_lidos], log=log, cancelar=cancelar,
         consequencia="o número da parcela não aparece no HTML")}
+    entradas.datas_autorizacao = datas_das_autorizacoes(
+        api, entradas.parcelas_erp, leitura.anexos, textos, log=log)
     crono.etapa("parcelas")
     if cancelar():
         leitura.interrompida = True

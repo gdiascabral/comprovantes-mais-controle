@@ -57,11 +57,15 @@ def posicao(titulo, id_parcela) -> int | None:
     return None
 
 
-def anotar(resultado, selecionados, parcelas_erp, overviews):
+def anotar(resultado, selecionados, parcelas_erp, overviews, datas_autorizacao=None):
     """Põe `parcela` (só título de mais de uma) e `obs_parcela` (o comentário
     do detalhe da parcela) nos registros, pelo id do lançamento. Linha
     dividida em N boletos (`parte`) é do mesmo lançamento: herda o que o
-    lançamento tem, e um título de uma parcela não vira "parcela k de N"."""
+    lançamento tem, e um título de uma parcela não vira "parcela k de N".
+
+    Em título parcelado põe também `parcela["autorizacao_vale"]`
+    (`autorizacao_vale`), com a data da autorização mais nova do título em
+    `datas_autorizacao` (`{tradePayableId: date}`)."""
     por_id = {str(i.get("id")): i for i in selecionados or () if i.get("id")}
     for regs in (getattr(resultado, "contas", None) or {}).values():
         for r in regs:
@@ -76,6 +80,84 @@ def anotar(resultado, selecionados, parcelas_erp, overviews):
             total = total_do_item(item)
             if total > 1:
                 titulo = (parcelas_erp or {}).get(str(item.get("tradePayableId")))
+                tpid = str(item.get("tradePayableId"))
                 r["parcela"] = {"numero": posicao(titulo, item.get("id")) if titulo else None,
-                                "total": total}
+                                "total": total,
+                                "autorizacao_vale": bool(titulo) and autorizacao_vale(
+                                    titulo, item.get("id"), total,
+                                    (datas_autorizacao or {}).get(tpid))}
     return resultado
+
+
+# --------------------------------------------------------------------------
+# A autorização de pagamento anexada ao título (dono, 04/12/2026)
+# --------------------------------------------------------------------------
+def _num(p: dict, campo: str):
+    """O número do campo, ou None quando falta ou não é número (falha fechada:
+    campo ausente nunca vale zero)."""
+    v = p.get(campo)
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _paga_por_inteiro(p: dict) -> bool:
+    """Baixa de verdade, do valor da parcela: `paid`, nada pendente e o pago
+    igual ao previsto ao centavo. "Marcada como paga" sem baixa não conta, e
+    pago MAIOR que o previsto (o título inteiro baixado numa parcela) também
+    não."""
+    pendente, pago, previsto = (_num(p, "pendingValue"), _num(p, "sumOfPaidValues"),
+                                _num(p, "plannedValue"))
+    return (p.get("paid") is True and not p.get("markedAsPaid")
+            and pendente is not None and abs(pendente) < 0.005
+            and pago is not None and previsto is not None and previsto > 0
+            and abs(pago - previsto) < 0.005)
+
+
+def _sem_pagamento(p: dict) -> bool:
+    pago = _num(p, "sumOfPaidValues")
+    return (p.get("paid") is False and not p.get("markedAsPaid")
+            and pago is not None and abs(pago) < 0.005)
+
+
+def autorizacao_vale(titulo, id_parcela, total: int, data_autorizacao=None) -> bool:
+    """A autorização anexada ao título cobre ESTA parcela? (dono, 04/12/2026)
+
+    A autorização fica no título, não na parcela: sem regra, a mesma folha
+    pagaria todas. Cobre:
+    - a PRIMEIRA parcela a vencer, enquanto nenhuma do título foi paga;
+    - a parcela seguinte só com autorização NOVA: `data_autorizacao` (o dia em
+      que o arquivo mais novo subiu) DEPOIS do pagamento da parcela anterior.
+
+    Falha fechada (revisão de dinheiro de 27/11/2026): a lista tem as `total`
+    parcelas; ordem e vencimento concordam (vencimento estritamente menor que
+    o de toda parcela seguinte); as anteriores pagas por inteiro
+    (`_paga_por_inteiro`), esta e as seguintes sem pagamento nenhum
+    (`_sem_pagamento`); campo ou data que falta segura."""
+    lista = [p for p in ((titulo or {}).get("installments") or []) if isinstance(p, dict)]
+    if total < 2 or len(lista) != total:
+        return False
+    lista = sorted(lista, key=_ordem)
+    achados = [k for k, p in enumerate(lista) if str(p.get("id")) == str(id_parcela)]
+    if len(achados) != 1:
+        return False
+    k = achados[0]
+    antes, esta, depois = lista[:k], lista[k], lista[k + 1:]
+    venc = relatorio.para_data(esta.get("plannedDate"))
+    if venc is None or not _sem_pagamento(esta):
+        return False
+    for p in depois:
+        vp = relatorio.para_data(p.get("plannedDate"))
+        if vp is None or vp <= venc or not _sem_pagamento(p):
+            return False
+    if not antes:
+        return True
+    if not all(_paga_por_inteiro(p) for p in antes):
+        return False
+    pagos_em = [relatorio.para_data(p.get("dateOfPayment")) for p in antes]
+    if data_autorizacao is None or any(d is None for d in pagos_em):
+        return False
+    return data_autorizacao > max(pagos_em)

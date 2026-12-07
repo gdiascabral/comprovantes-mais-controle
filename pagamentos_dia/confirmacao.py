@@ -89,6 +89,11 @@ class Entradas:
     #: pela `leitura_do_dia` (spec de 19/11/2026). None — o padrão e o caso da
     #: Remessa — não anota parcela nenhuma.
     parcelas_erp: dict | None = None
+    #: `{tradePayableId: dia em que subiu a autorização mais nova}` dos títulos
+    #: parcelados com parcela já paga (`leitura_do_dia.datas_das_autorizacoes`).
+    #: É o que deixa a parcela SEGUINTE aceitar uma autorização nova
+    #: (`parcelas.autorizacao_vale`). Vazio: a seguinte continua segurando.
+    datas_autorizacao: dict = field(default_factory=dict)
     #: Lançamentos que mudaram no ERP entre a lista e o fim da leitura dos
     #: anexos (só a `leitura_do_dia` preenche): saem em ATENÇÃO.
     alterados_na_leitura: set = field(default_factory=set)
@@ -180,7 +185,8 @@ def remontar(entradas: Entradas, ids_nao_confirmados=(), *,
                                             titulos_erp=entradas.titulos_erp)
     if entradas.parcelas_erp is not None:
         resultado = parcelas.anotar(resultado, entradas.selecionados,
-                                    entradas.parcelas_erp, entradas.overviews)
+                                    entradas.parcelas_erp, entradas.overviews,
+                                    datas_autorizacao=entradas.datas_autorizacao)
     return resultado
 
 
