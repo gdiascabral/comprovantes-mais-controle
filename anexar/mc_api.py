@@ -61,6 +61,39 @@ _JS_FETCH_JSON_COM_PRAZO = _JS_FETCH_JSON.replace(
     "({ url, headers })", "({ url, headers, prazo })").replace(
     "{ headers });", "{ headers, signal: AbortSignal.timeout(prazo) });")
 
+#: Só o cabeçalho `Last-Modified` do arquivo (o dia em que ele subiu), sem ler
+#: o corpo: `MCApi.data_do_anexo`. É cabeçalho que o CORS deixa a página ler.
+_JS_DATA_DO_ARQUIVO = """async ({ url }) => {
+  const r = await fetch(url);
+  if (!r.ok) return { __erro: r.status };
+  const quando = r.headers.get('last-modified') || '';
+  try { await r.body.cancel(); } catch (e) {}
+  return { quando };
+}"""
+
+_MESES_HTTP = {m: k for k, m in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+
+
+def dia_do_last_modified(valor):
+    """"Fri, 04 Dec 2026 14:56:40 GMT" → o DIA em Brasília (UTC−3), ou None.
+
+    À mão, sem `email.utils` (submódulo novo da stdlib exige exe novo) e sem
+    `strptime` com %a/%b (dependem do idioma da máquina)."""
+    import datetime as _dt
+    import re as _re
+    m = _re.fullmatch(r"\s*\w{3},\s+(\d{1,2})\s+(\w{3})\s+(\d{4})\s+"
+                      r"(\d{2}):(\d{2}):(\d{2})\s+GMT\s*", str(valor or ""))
+    if not m or m.group(2).lower() not in _MESES_HTTP:
+        return None
+    try:
+        utc = _dt.datetime(int(m.group(3)), _MESES_HTTP[m.group(2).lower()], int(m.group(1)),
+                           int(m.group(4)), int(m.group(5)), int(m.group(6)))
+    except ValueError:
+        return None
+    return (utc - _dt.timedelta(hours=3)).date()
+
+
 #: A página do ERP navegou entre o pedido e a resposta (ver `_fetch_json`).
 #: "browser has been closed" não entra: é navegador morto, não corrida.
 CORRIDA_DE_NAVEGACAO = ("Failed to fetch", "Execution context was destroyed")
@@ -1117,6 +1150,20 @@ class MCApi:
                      "(paid %s); %d item(ns), campos: %s", paid_id,
                      len(depois) if isinstance(depois, list) else -1, campos)
         return ERRO_NAO_CONFIRMADO
+
+    def data_do_anexo(self, url: str):
+        """O dia (Brasília) em que o arquivo do anexo subiu, pelo
+        `Last-Modified` do armazenamento, ou None. Sem cabeçalhos do ERP: a
+        URL é pré-assinada (ver `baixar_anexo`). Medido em 04/12/2026 num
+        anexo real: o S3 devolve a hora do envio."""
+        try:
+            r = self.page.evaluate(_JS_DATA_DO_ARQUIVO, {"url": url})
+        except Exception as e:                              # noqa: BLE001
+            _diag(f"data_do_anexo falhou em {_host_path_diag(url)}: {e!r}")
+            return None
+        if not isinstance(r, dict) or r.get("__erro"):
+            return None
+        return dia_do_last_modified(r.get("quando"))
 
     def baixar_anexo(self, url: str) -> bytes | None:
         """Baixa um anexo de dentro da página logada. Tenta primeiro SEM

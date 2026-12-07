@@ -43,7 +43,7 @@ def test_anotar_parcela_e_observacao():
     r = {"id": "b"}
     parcelas.anotar(_res(r), sel, {"T2": _titulo("a", "b", "c")},
                     {"b": {"comment": "pagar depois da medição"}})
-    assert r["parcela"] == {"numero": 2, "total": 3}
+    assert r["parcela"] == {"numero": 2, "total": 3, "autorizacao_vale": False}
     assert r["obs_parcela"] == "pagar depois da medição"
 
 
@@ -51,7 +51,7 @@ def test_titulo_que_nao_leu_fica_sem_numero():
     sel = [{"id": "b", "tradePayableId": "T2", "numberOfFinancingInstallments": 3}]
     r = {"id": "b"}
     parcelas.anotar(_res(r), sel, {}, {})
-    assert r["parcela"] == {"numero": None, "total": 3}
+    assert r["parcela"] == {"numero": None, "total": 3, "autorizacao_vale": False}
 
 
 def test_parcela_unica_nao_ganha_parcela_mas_ganha_observacao():
@@ -108,7 +108,7 @@ def test_leitura_le_o_titulo_so_dos_parcelados_e_anota_a_linha():
         ld.titulo_no_erp = original
     assert pedidos == ["T-L1"]
     regs = {r["id"]: r for rs in leitura.resultado.contas.values() for r in rs}
-    assert regs["L1"]["parcela"] == {"numero": 2, "total": 3}
+    assert regs["L1"]["parcela"] == {"numero": 2, "total": 3, "autorizacao_vale": False}
     assert "parcela" not in regs["L2"]
 
 

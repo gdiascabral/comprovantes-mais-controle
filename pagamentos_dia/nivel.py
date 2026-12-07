@@ -79,12 +79,14 @@ def autorizacao_libera(r: dict) -> str:
     Revisão de dinheiro (27/11/2026): só quando a linha paga PELO caminho da
     autorização (`registro["pago_pela_autorizacao"]`: a chave dos Dados
     Bancários passou pelas travas de 22/10 — uma chave só, tipo conhecido, DV
-    fechando) e nunca em título parcelado (a autorização anexada ao título
-    valeria para as parcelas que ninguém autorizou ainda)."""
+    fechando). Em título parcelado, só na parcela que a autorização cobre
+    (`parcelas.autorizacao_vale`, dono, 04/12/2026: a primeira a vencer com
+    nada pago, ou a seguinte com autorização enviada depois do pagamento da
+    anterior); sem o título lido (Remessa/Retorno), continua segurando."""
     nomes = [str(x).strip() for x in (r.get("autorizado_por") or []) if str(x).strip()]
     if not nomes or not r.get("so_autorizacao") or not r.get("pago_pela_autorizacao"):
         return ""
-    if _total(r) > 1:
+    if _total(r) > 1 and (r.get("parcela") or {}).get("autorizacao_vale") is not True:
         return ""
     if not str(r.get("status") or "").startswith("APTO"):
         return ""
