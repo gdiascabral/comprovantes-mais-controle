@@ -49,6 +49,22 @@ paths:
   interceptando `JSON.stringify` na página, antes da cifra. Guardado por
   `tests/test_sicoob_idioma.py`. NUNCA abrir este perfil num Chrome comum nem
   com porta de depuração — só como o app abre.
+- **A verificação da Cloudflare na frente do Sicoob**, 07/12/2026. O banco
+  passou a responder `403` com `Cf-Mitigated: challenge` e a página
+  "Verificando se você é humano"; no Chrome do app a 1ª passagem levou ~2 min
+  e o perfil ficou com `cf_clearance` (vale 1 ano, mas o banco pode pedir de
+  novo). `SicoobClient.esperar_cloudflare` reconhece a página pelo título
+  ("Um momento..."/"Just a moment...") ou pelo `#challenge-error-text`/
+  `#challenge-form`/`#challenge-stage` — NUNCA pelo script
+  `/cdn-cgi/challenge-platform/`, que a Cloudflare põe também nas páginas
+  normais —, avisa a pessoa e espera (`TEMPO_CLOUDFLARE`, 5 min; no login o
+  `TEMPO_LOGIN`). Roda depois do `goto` do login, da seleção e do extrato e
+  no começo do `_conferir_sessao`. Não passou no prazo = `DesafioCloudflare`,
+  subclasse de `SessaoPerdida`, para quem já para a fila por sessão caída
+  parar igual. Nada clica na caixa nem disfarça o robô. Junto,
+  `chromium_sandbox=True` tira a faixa "--no-sandbox" do topo. Para
+  diagnosticar sem abrir o banco: copiar `Default/Network/Cookies` do perfil e
+  listar os `cf_*` com a data. Guardado por `tests/test_sicoob_cloudflare.py`.
 - **O aviso do banco (SweetAlert2, `.swal2-container`) cobre o ⇄**, 20/10/2026.
   A 1ª "Conferir agendamentos" pelo app parou antes da 1ª conta: Home às
   17:01:59, Chrome fechado às 17:02:44 — os 45 s da espera pela lista; as seis
