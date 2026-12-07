@@ -47,8 +47,30 @@ paths:
   /api/dispositivo-usuario/identificar` respondeu 3 (desconhecido) com pt-PT e
   2 (reconhecido) com pt-BR. Para diagnosticar de novo: o retrato aparece
   interceptando `JSON.stringify` na página, antes da cifra. Guardado por
-  `tests/test_sicoob_idioma.py`. NUNCA abrir este perfil num Chrome comum nem
-  com porta de depuração — só como o app abre.
+  `tests/test_sicoob_idioma.py`. NUNCA abrir este perfil fora do
+  `SicoobClient` — só como o app abre.
+- **O Chrome do Sicoob é Chrome de verdade, conectado por CDP** (07/12/2026,
+  depois da Cloudflare). Aberto pelo `launch_persistent_context` do
+  Playwright, a página de login carregava mas as chamadas internas
+  (`/sicoobnet/api/parametros`, `/usuario`, `/public/api/app/config`) levavam
+  403 `cf-mitigated: challenge` e o banco mostrava "Ocorreu um erro ao
+  executar a operação". Hoje `abrir_chrome` roda o chrome.exe no perfil
+  (`argumentos_chrome`: porta de depuração em 127.0.0.1, `--lang`/
+  `--accept-lang` pt-BR, nada de `--enable-automation`/`--no-sandbox`/
+  `--disable-extensions`) e o cliente conecta por `connect_over_cdp`. **A
+  porta é escolhida por nós (`porta_livre`)**: com `--remote-debugging-port=0`
+  o Chrome 158 se marca `navigator.webdriver` = true e a Cloudflare recusa de
+  novo — medido, só isso mudando. O idioma, que era o `locale` do Playwright,
+  agora é `fixar_idioma_do_perfil` (o perfil do app guardava
+  `intl.accept_languages` = pt-PT) e, antes de qualquer ida ao banco, o
+  cliente confere `navigator.language` = pt-BR (`IdiomaErrado`) e
+  `navigator.webdriver` = false (`ChromeNaoAbriu`); falhou, fecha o Chrome e
+  nada vai ao Sicoob. Fechar é por `Browser.close` (o Chrome grava cookies e o
+  `cf_clearance`); `terminate` só depois de `PRAZO_FECHAR`. Janela do Sicoob
+  já aberta = o chrome.exe sai na hora e vira `ChromeNaoAbriu` com recado.
+  Download (`expect_download`/`save_as`) e `Page.printToPDF` provados pelo
+  CDP em perfil temporário. `headless=True` ainda usa o Playwright (ninguém
+  chama assim). Guardado por `tests/test_sicoob_idioma.py`.
 - **A verificação da Cloudflare na frente do Sicoob**, 07/12/2026. O banco
   passou a responder `403` com `Cf-Mitigated: challenge` e a página
   "Verificando se você é humano"; no Chrome do app a 1ª passagem levou ~2 min
@@ -61,8 +83,7 @@ paths:
   `TEMPO_LOGIN`). Roda depois do `goto` do login, da seleção e do extrato e
   no começo do `_conferir_sessao`. Não passou no prazo = `DesafioCloudflare`,
   subclasse de `SessaoPerdida`, para quem já para a fila por sessão caída
-  parar igual. Nada clica na caixa nem disfarça o robô. Junto,
-  `chromium_sandbox=True` tira a faixa "--no-sandbox" do topo. Para
+  parar igual. Nada clica na caixa nem disfarça o robô. Para
   diagnosticar sem abrir o banco: copiar `Default/Network/Cookies` do perfil e
   listar os `cf_*` com a data. Guardado por `tests/test_sicoob_cloudflare.py`.
 - **O aviso do banco (SweetAlert2, `.swal2-container`) cobre o ⇄**, 20/10/2026.
