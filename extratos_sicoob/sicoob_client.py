@@ -23,7 +23,12 @@ Armadilhas resolvidas aqui:
   seletor daqui ancora em texto, `role` ou classe estável do PrimeNG.
 """
 import base64
+import json
 import re
+import socket
+import subprocess
+import time
+import urllib.request
 from pathlib import Path
 
 from playwright.sync_api import TimeoutError as PWTimeout
@@ -114,6 +119,116 @@ def conta_do_cabecalho(novo: str | None, corpo: str) -> str:
     return achado.group(1) if achado else ""
 
 
+# ------------------------------------------------------- Chrome de verdade
+#
+# Desde 07/12/2026 a Cloudflare do Sicoob recusa (403 `cf-mitigated:
+# challenge`) as chamadas internas da página — `/sicoobnet/api/parametros`,
+# `/usuario`, `/public/api/app/config` — quando o Chrome foi aberto pelo
+# `launch_persistent_context` do Playwright (`navigator.webdriver` = true e os
+# ~30 argumentos de automação): a página de login carrega, passa o "você é
+# humano?" e mostra "Ocorreu um erro ao executar a operação". Medido em perfil
+# temporário, sem login: aberto assim, as três levam 403 e o aviso aparece; o
+# MESMO Chrome aberto como programa comum e conectado por CDP recebe 401/200
+# e mostra o QR do login. É o desenho do Chrome central do ERP
+# (`erp.central`) e da Equatorial: Chrome real, sem disfarce, porta de
+# depuração só em 127.0.0.1.
+#
+# O idioma passa a ser responsabilidade NOSSA: o `locale="pt-BR"` era do
+# Playwright, e o perfil do app guarda `intl.accept_languages` = pt-PT — com
+# ele o banco não reconhece o PC (05/10/2026, ver o comentário do
+# `__enter__`). Por isso o perfil é regravado em pt-BR ANTES de abrir, e o
+# idioma é conferido ANTES de ir ao banco: errado, nada vai ao Sicoob.
+
+IDIOMAS_DO_PERFIL = "pt-BR,pt"
+#: Quanto esperar o Chrome escrever a porta de depuração no perfil.
+PRAZO_CHROME = 30.0
+#: Quanto esperar o Chrome fechar sozinho depois do `Browser.close`.
+PRAZO_FECHAR = 15.0
+
+
+class ChromeNaoAbriu(RuntimeError):
+    """O Chrome do Sicoob não abriu (ou outra janela dele já está aberta)."""
+
+
+class IdiomaErrado(RuntimeError):
+    """O Chrome abriu num idioma que faria o banco não reconhecer o PC."""
+
+
+def fixar_idioma_do_perfil(pasta: Path) -> bool:
+    """Grava pt-BR como idioma das páginas no perfil (Chrome FECHADO). True se
+    mudou algo. Só mexe nas duas chaves de `intl`; o resto fica como está."""
+    arq = Path(pasta) / "Default" / "Preferences"
+    if not arq.exists():
+        return False
+    dados = json.loads(arq.read_text(encoding="utf-8"))
+    intl = dados.setdefault("intl", {})
+    if (intl.get("accept_languages") == IDIOMAS_DO_PERFIL
+            and intl.get("selected_languages") == IDIOMAS_DO_PERFIL):
+        return False
+    intl["accept_languages"] = IDIOMAS_DO_PERFIL
+    intl["selected_languages"] = IDIOMAS_DO_PERFIL
+    arq.write_text(json.dumps(dados, ensure_ascii=False), encoding="utf-8")
+    return True
+
+
+def porta_livre() -> int:
+    """Uma porta livre em 127.0.0.1, escolhida por NÓS (ver `argumentos_chrome`)."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def argumentos_chrome(exe: str, pasta: Path, porta: int) -> list[str]:
+    """Os argumentos do Chrome do Sicoob. Nada de `--enable-automation`,
+    `--no-sandbox` ou `--disable-extensions`: a extensão do Sicoob tem de
+    rodar. A porta é FIXA e escolhida por nós: com `--remote-debugging-port=0`
+    o Chrome 158 se marca como automatizado (`navigator.webdriver` = true) e
+    a Cloudflare volta a recusar — medido em 07/12/2026, mesma máquina, só
+    isto mudando: porta 0 = true e o aviso de erro; porta fixa = false e o QR
+    do login."""
+    if not porta:
+        raise ValueError("porta 0 marca o Chrome como automatizado")
+    return [exe,
+            f"--remote-debugging-port={porta}",
+            "--remote-debugging-address=127.0.0.1",
+            f"--user-data-dir={pasta}",
+            "--lang=pt-BR", f"--accept-lang={IDIOMAS_DO_PERFIL}",
+            "--no-first-run", "--no-default-browser-check",
+            "--start-maximized",
+            "about:blank"]
+
+
+def _cdp_responde(endereco: str) -> bool:
+    try:
+        with urllib.request.urlopen(f"{endereco}/json/version", timeout=2) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def abrir_chrome(pasta: Path, *, popen=subprocess.Popen, exe: str | None = None,
+                 porta: int | None = None, responde=_cdp_responde,
+                 prazo: float = PRAZO_CHROME, dormir=time.sleep):
+    """Abre o Chrome no perfil e devolve `(processo, endereço_cdp)`."""
+    if exe is None:
+        from erp.central import localizar_chrome
+        exe = localizar_chrome()
+    porta = porta or porta_livre()
+    endereco = f"http://127.0.0.1:{porta}"
+    proc = popen(argumentos_chrome(exe, pasta, porta))
+    limite = time.monotonic() + prazo
+    while time.monotonic() < limite:
+        if responde(endereco):
+            return proc, endereco
+        if proc.poll() is not None:
+            # O chrome.exe entregou a vez a uma janela que já usa o perfil.
+            raise ChromeNaoAbriu(
+                "O Chrome do Sicoob já está aberto. Feche a janela do Sicoob "
+                "e tente de novo.")
+        dormir(0.25)
+    proc.terminate()
+    raise ChromeNaoAbriu("O Chrome do Sicoob não abriu a tempo. Tente de novo.")
+
 class SessaoPerdida(RuntimeError):
     """Caímos para a tela de login no meio do trabalho."""
 
@@ -131,6 +246,7 @@ class SicoobClient:
         self._headless = headless
         self._pw = None
         self._browser = None
+        self._proc = None              # o chrome.exe que NÓS abrimos
         self.ctx = None
         self.page = None
 
@@ -161,34 +277,85 @@ class SicoobClient:
             # passou a pedir o cadastro do PC a cada login — e só aceita UM PC
             # por usuário. Provado ao vivo mudando só isto: com pt-PT o
             # "identificar dispositivo" responde 3 (desconhecido), com pt-BR
-            # responde 2 (reconhecido). `locale` cuida do que a página lê;
-            # `--lang` do idioma da interface, para os dois não divergirem.
-            self.ctx = self._pw.chromium.launch_persistent_context(
-                str(cfg.PASTA_PERFIL_CHROME), channel="chrome",
-                headless=self._headless, accept_downloads=True,
-                ignore_default_args=["--disable-extensions"],
-                # Sem isto o Playwright põe `--no-sandbox` e o Chrome mostra
-                # a faixa "sinalizador não suportado" no topo (07/12/2026);
-                # o `anexar/mc_client.py` já abria assim.
-                chromium_sandbox=True,
-                args=["--start-maximized", "--lang=pt-BR"],
-                locale="pt-BR", no_viewport=True)
-            self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+            # responde 2 (reconhecido). Desde 07/12/2026 quem segura isso é
+            # `fixar_idioma_do_perfil` + `--lang`/`--accept-lang` + a
+            # conferência de `navigator.language` antes de ir ao banco.
+            if self._headless:
+                # Sem janela só sobra o Playwright (a Cloudflare o recusa, ver
+                # "Chrome de verdade"); ninguém do app abre assim hoje.
+                self.ctx = self._pw.chromium.launch_persistent_context(
+                    str(cfg.PASTA_PERFIL_CHROME), channel="chrome",
+                    headless=True, accept_downloads=True,
+                    ignore_default_args=["--disable-extensions"],
+                    chromium_sandbox=True, args=["--lang=pt-BR"],
+                    locale="pt-BR", no_viewport=True)
+                self.page = (self.ctx.pages[0] if self.ctx.pages
+                             else self.ctx.new_page())
+            else:
+                self._abrir_chrome_de_verdade()
         self.ctx.set_default_timeout(TEMPO_PADRAO)
         return self
+
+    def _abrir_chrome_de_verdade(self):
+        """Falhou no meio? Fecha o que abriu antes de levantar: o `__exit__`
+        não roda quando o `__enter__` levanta."""
+        try:
+            self._abrir_e_conferir()
+        except BaseException:
+            self.fechar()
+            raise
+
+    def _abrir_e_conferir(self):
+        try:
+            if fixar_idioma_do_perfil(cfg.PASTA_PERFIL_CHROME):
+                self.log("Idioma do perfil do Sicoob acertado para pt-BR.")
+        except (OSError, ValueError) as e:
+            self.log(f"Não consegui gravar o idioma do perfil ({e}); confiro "
+                     f"no Chrome antes de ir ao banco.")
+        self._proc, endereco = abrir_chrome(cfg.PASTA_PERFIL_CHROME)
+        self._browser = self._pw.chromium.connect_over_cdp(endereco)
+        self.ctx = self._browser.contexts[0]
+        self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+        idioma, robo = self.page.evaluate(
+            "[navigator.language, navigator.webdriver]")
+        if robo:
+            raise ChromeNaoAbriu(
+                "O Chrome do Sicoob abriu marcado como automatizado; o banco "
+                "recusaria. Nada foi ao banco — avise o suporte do app.")
+        if idioma != "pt-BR":
+            raise IdiomaErrado(
+                f"O Chrome do Sicoob abriu em {idioma}, e não em pt-BR: assim o "
+                f"banco pediria o cadastro do PC de novo. Nada foi ao banco.")
 
     def __exit__(self, *exc):
         self.fechar()
 
     def fechar(self):
-        for alvo, metodo in ((self.ctx, "close"), (self._browser, "close"),
-                             (self._pw, "stop")):
+        # O Chrome que nós abrimos fecha pelo próprio Chrome (`Browser.close`),
+        # e não pelo `terminate`: é assim que ele grava cookies e o
+        # `cf_clearance` no perfil. Desconectar do CDP sozinho o deixaria
+        # aberto. Só sobra o `terminate` se ele não fechar no prazo.
+        if self._proc is not None and self._browser is not None:
+            try:
+                self._browser.new_browser_cdp_session().send("Browser.close")
+            except Exception:
+                pass
+        for alvo, metodo in ((None if self._proc else self.ctx, "close"),
+                             (self._browser, "close"), (self._pw, "stop")):
             try:
                 if alvo is not None:
                     getattr(alvo, metodo)()
             except Exception:
                 pass                    # fechando: erro aqui não interessa
-        self._pw = self._browser = self.ctx = self.page = None
+        if self._proc is not None:
+            try:
+                self._proc.wait(timeout=PRAZO_FECHAR)
+            except Exception:
+                try:
+                    self._proc.terminate()
+                except Exception:
+                    pass
+        self._pw = self._browser = self.ctx = self.page = self._proc = None
 
     # ------------------------------------------------------------- login
 
