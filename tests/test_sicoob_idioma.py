@@ -53,3 +53,5 @@ def test_chrome_do_sicoob_nasce_em_portugues_do_brasil(monkeypatch, tmp_path):
     # o que já existia continua: extensão do Sicoob ligada, janela maximizada
     assert pw.chromium.kwargs["ignore_default_args"] == ["--disable-extensions"]
     assert "--start-maximized" in pw.chromium.kwargs["args"]
+    # sem o aviso "--no-sandbox" no topo: o Chrome abre com o sandbox dele
+    assert pw.chromium.kwargs["chromium_sandbox"] is True

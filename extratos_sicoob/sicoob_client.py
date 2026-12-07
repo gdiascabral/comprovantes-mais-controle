@@ -45,6 +45,20 @@ TEMPO_CLIQUE = 10_000
 
 RE_CONTA = re.compile(r"\b(\d{2}\.\d{3}-\d)\b")
 
+#: A verificação "Verificando se você é humano" da Cloudflare, que o Sicoob
+#: pôs na frente do internet banking em 07/12/2026 (403 + `Cf-Mitigated:
+#: challenge`). No Chrome do app a primeira passagem levou ~2 min e depois o
+#: perfil guarda o `cf_clearance`; o banco pode pedir de novo a qualquer
+#: momento (Chrome atualizado, IP novo). Dois sinais da página do desafio: o
+#: título com JavaScript ("Um momento..."/"Just a moment...") e o elemento
+#: que ela tem com ou sem JavaScript. NÃO usar o script
+#: `/cdn-cgi/challenge-platform/`: a Cloudflare o injeta também nas páginas
+#: normais de um site protegido, e o robô esperaria para sempre.
+TITULOS_CLOUDFLARE = ("um momento", "just a moment")
+SEL_CLOUDFLARE = "#challenge-error-text, #challenge-form, #challenge-stage"
+#: Quanto esperar o desafio no meio da rodada. No login vale o TEMPO_LOGIN.
+TEMPO_CLOUDFLARE = 5 * 60 * 1000
+
 #: O que prova que a pessoa entrou. Na tela antiga o login cai na lista de
 #: contas (`div.seletor-conta`); na tela "Novo" (o interruptor no topo do IB)
 #: cai direto na Home, e a lista só aparece quando se clica no ⇄ — ali o sinal
@@ -104,6 +118,12 @@ class SessaoPerdida(RuntimeError):
     """Caímos para a tela de login no meio do trabalho."""
 
 
+class DesafioCloudflare(SessaoPerdida):
+    """A verificação da Cloudflare não terminou no prazo. É uma SessaoPerdida
+    para que quem já trata a sessão caída pare a rodada do mesmo jeito, com
+    esta mensagem no lugar."""
+
+
 class SicoobClient:
     def __init__(self, log=print, cdp_url: str | None = None, headless: bool = False):
         self.log = log
@@ -147,6 +167,10 @@ class SicoobClient:
                 str(cfg.PASTA_PERFIL_CHROME), channel="chrome",
                 headless=self._headless, accept_downloads=True,
                 ignore_default_args=["--disable-extensions"],
+                # Sem isto o Playwright põe `--no-sandbox` e o Chrome mostra
+                # a faixa "sinalizador não suportado" no topo (07/12/2026);
+                # o `anexar/mc_client.py` já abria assim.
+                chromium_sandbox=True,
                 args=["--start-maximized", "--lang=pt-BR"],
                 locale="pt-BR", no_viewport=True)
             self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
@@ -178,6 +202,7 @@ class SicoobClient:
         resto do cliente parte. Não mexemos em campo de senha nem no captcha."""
         if not self.page.url.startswith("https://ib.sicoob.com.br"):
             self.page.goto(cfg.URL_LOGIN)
+        self.esperar_cloudflare(tempo)
         if self._logado():
             self.log("Sessão já estava aberta.")
         else:
@@ -199,7 +224,42 @@ class SicoobClient:
         except Exception:
             return False
 
+    def _em_desafio_cloudflare(self) -> bool | None:
+        """True/False se a tela é (ou não) a do desafio da Cloudflare; None
+        se a leitura falhou — a página recarrega quando o desafio passa, e um
+        erro nesse instante não prova nada."""
+        try:
+            titulo = _norm(self.page.title() or "").lower()
+            if titulo.startswith(TITULOS_CLOUDFLARE):
+                return True
+            return self.page.locator(SEL_CLOUDFLARE).count() > 0
+        except Exception:                                    # noqa: BLE001
+            return None
+
+    def esperar_cloudflare(self, tempo: int = TEMPO_CLOUDFLARE) -> bool:
+        """Se o Sicoob abriu a verificação da Cloudflare, avisa a pessoa e
+        espera ela terminar. False se não havia desafio (custa uma leitura do
+        título); True se havia e passou; `DesafioCloudflare` se não passou em
+        `tempo` ms. Nunca clica nem mexe na caixa: quem marca, se o banco
+        pedir, é a pessoa."""
+        if not self._em_desafio_cloudflare():
+            return False
+        self.log("O Sicoob abriu a verificação da Cloudflare (\"você é "
+                 "humano?\"). Aguardando — se aparecer uma caixa no Chrome, "
+                 "clique nela.")
+        for _ in range(max(1, tempo // 1000)):
+            self.page.wait_for_timeout(1000)
+            if self._em_desafio_cloudflare() is False:
+                self.log("Verificação da Cloudflare concluída.")
+                return True
+        raise DesafioCloudflare(
+            f"A verificação da Cloudflare do Sicoob não terminou em "
+            f"{tempo // 60000 or 1} min. Feche o Chrome do Sicoob e tente de "
+            f"novo; se continuar, abra o Sicoob no seu Chrome para ver se o "
+            f"banco está no ar.")
+
     def _conferir_sessao(self):
+        self.esperar_cloudflare()
         if "#/login" in self.page.url or "#/operador" in self.page.url:
             raise SessaoPerdida("A sessão do Sicoob caiu.")
 
@@ -241,6 +301,7 @@ class SicoobClient:
             trocar_novo.first.click(timeout=TEMPO_CLIQUE)
         else:
             self.page.goto(cfg.URL_SELECAO_CONTAS)
+            self.esperar_cloudflare()
         self.page.wait_for_selector("div.seletor-conta", timeout=TEMPO_PADRAO)
 
     def _fechar_aviso(self):
@@ -297,6 +358,7 @@ class SicoobClient:
 
     def abrir_extrato(self):
         self.page.goto(cfg.URL_EXTRATO)
+        self.esperar_cloudflare()
         self.page.wait_for_selector("text=Movimentações", timeout=TEMPO_PADRAO)
         self._conferir_sessao()
 
