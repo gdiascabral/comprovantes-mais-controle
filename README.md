@@ -28,7 +28,7 @@ convênio). Outros bancos podem ser adicionados em
 ## Instalação (uma vez)
 
 Baixe o **`Comprovantes Mais Controle.exe`** na página de
-[**Releases**](https://github.com/gdiascabral/comprovantes-mais-controle/releases/latest)
+[**Releases**](https://github.com/DEVMoraisEng/comprovantes-mais-controle/releases/latest)
 e coloque numa pasta própria (ex.: `C:\Comprovantes`). Não precisa de Python —
 só do **Google Chrome** instalado (usado pela aba Anexar).
 
