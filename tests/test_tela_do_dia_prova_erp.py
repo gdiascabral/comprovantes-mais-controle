@@ -69,9 +69,16 @@ class _Pagina:
         if self.recorte_quebra:
             raise RuntimeError("Target page, context or browser has been closed")
         self.recortes.append(self.rolou)
-        from PIL import Image
+        from PIL import Image, ImageDraw
         buf = io.BytesIO()
-        Image.new("RGB", (2000, 1000), "gray").save(buf, "PNG")
+        # Com "texto" (uma linha escura a cada 20 px): tela de uma cor só é
+        # tela ainda não desenhada, e o recorte a tiraria de novo
+        # (`util.em_branco`).
+        img = Image.new("RGB", (2000, 1000), "gray")
+        desenho = ImageDraw.Draw(img)
+        for y in range(0, 1000, 20):
+            desenho.line([(0, y), (1999, y)], fill="black")
+        img.save(buf, "PNG")
         return buf.getvalue()
 
     def evaluate(self, js):

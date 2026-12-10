@@ -64,6 +64,18 @@ SEL_CLOUDFLARE = "#challenge-error-text, #challenge-form, #challenge-stage"
 #: Quanto esperar o desafio no meio da rodada. No login vale o TEMPO_LOGIN.
 TEMPO_CLOUDFLARE = 5 * 60 * 1000
 
+#: Abrir a tela de login. Em 10/12/2026 a Prova de saldos parou nas 24 contas
+#: com "Timeout 45000ms exceeded" ANTES de pedir o login: o `goto` esperava a
+#: página carregar por inteiro (evento `load`), e algum recurso do SicoobNet
+#: não terminou em 45 s — a tela estava ali, o robô é que desistiu. O login
+#: só precisa do endereço aberto (`domcontentloaded`); quem espera a pessoa
+#: entrar é o `wait_for_selector` de 10 min. Estourou mesmo assim? Se o
+#: Chrome já está no Sicoob, segue esperando o login; se nem saiu da aba em
+#: branco, tenta abrir mais uma vez e, aí sim, para com um recado claro.
+TEMPO_ABRIR_LOGIN = 90_000
+SICOOB_NAO_ABRIU = ("O site do Sicoob não abriu (tentei duas vezes, {s} s cada). "
+                    "Confira a internet e tente de novo.")
+
 #: O que prova que a pessoa entrou. Na tela antiga o login cai na lista de
 #: contas (`div.seletor-conta`); na tela "Novo" (o interruptor no topo do IB)
 #: cai direto na Home, e a lista só aparece quando se clica no ⇄ — ali o sinal
@@ -367,8 +379,7 @@ class SicoobClient:
         com a conta aberta (tela "Novo", que cai na Home) — ver
         `SINAIS_DE_LOGIN`. Nos dois casos termina na lista, que é de onde o
         resto do cliente parte. Não mexemos em campo de senha nem no captcha."""
-        if not self.page.url.startswith("https://ib.sicoob.com.br"):
-            self.page.goto(cfg.URL_LOGIN)
+        self._abrir_login()
         self.esperar_cloudflare(tempo)
         if self._logado():
             self.log("Sessão já estava aberta.")
@@ -378,6 +389,29 @@ class SicoobClient:
             self.page.wait_for_selector(SINAIS_DE_LOGIN, timeout=tempo)
             self.log("Login concluído.")
         self.ir_para_selecao()
+
+    def _no_sicoob(self) -> bool:
+        return str(self.page.url or "").startswith("https://ib.sicoob.com.br")
+
+    def _abrir_login(self, tempo: int = TEMPO_ABRIR_LOGIN) -> None:
+        """Abre o endereço do login sem exigir a página 100% carregada (ver
+        `TEMPO_ABRIR_LOGIN`). Nunca desiste por lentidão se o Chrome já está
+        no Sicoob: a pessoa vê a tela e entra."""
+        if self._no_sicoob():
+            return
+        for vez in (1, 2):
+            try:
+                self.page.goto(cfg.URL_LOGIN, wait_until="domcontentloaded",
+                               timeout=tempo)
+                return
+            except PWTimeout:
+                if self._no_sicoob():
+                    self.log("O Sicoob está lento para abrir; a tela de login "
+                             "termina de carregar no Chrome — pode entrar.")
+                    return
+                if vez == 1:
+                    self.log("O Sicoob não respondeu; tentando abrir de novo…")
+        raise ChromeNaoAbriu(SICOOB_NAO_ABRIU.format(s=tempo // 1000))
 
     def _na_selecao_de_contas(self) -> bool:
         try:

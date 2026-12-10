@@ -75,3 +75,11 @@ paths:
   cabeçalho da grade junto da linha).
 - `util.revelar(page, seletor) -> bool`: clica no "olho" de um valor
   mascarado antes do print; seletor vazio não toca na página; nunca levanta.
+
+## Recorte em branco (10/12/2026)
+
+`recorte_da_tela` refaz o print (até `TENTATIVAS_RECORTE`, `ESPERA_RECORTE_MS`
+entre eles) quando o pedaço sai de uma cor só (`em_branco`): era a tela ainda
+não desenhada — prints do Inter de 08 a 10/12/2026 saíram como faixa branca.
+Não pintou: devolve None e quem chamou cai no print da tela inteira. Dublê de
+página em teste precisa de print com conteúdo.
