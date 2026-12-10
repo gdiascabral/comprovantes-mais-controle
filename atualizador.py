@@ -46,10 +46,62 @@ from pathlib import Path
 #: abertura, e nesse instante ainda não há token nenhum.
 #:
 #: Por isso o código-fonte (que carrega nome de gente e a estrutura da empresa)
-#: é privado e só os ARTEFATOS são públicos. Trocar esta constante exige exe
+#: é privado e só os ARTEFATOS são públicos. Trocar esta lista exige exe
 #: novo: ela mora no motor, não no `codigo.zip`.
-REPO = "gdiascabral/comprovantes-releases"
-API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
+#:
+#: **São DOIS donos, em ordem** (10/12/2026). Os repositórios saem da conta
+#: `gdiascabral` para a da empresa, `DEVMoraisEng`, numa noite combinada, e o
+#: exe que está nas máquinas não pode depender de hora certa. Cada chamada
+#: pergunta ao primeiro; só se ele responder **404** (o repositório ainda não
+#: está lá) pergunta ao segundo — ver `_pedir`. Rede, 5xx e timeout NÃO caem
+#: para o segundo: seria esconder um GitHub fora do ar atrás de uma segunda
+#: tentativa. Os exes antigos, com só o nome velho, seguem funcionando porque o
+#: GitHub redireciona repositório transferido e o `requests` segue o
+#: redirecionamento — e por isso **nunca** se cria um repositório novo com o
+#: nome velho depois da transferência: isso desliga o redirecionamento.
+REPOS = ("DEVMoraisEng/comprovantes-releases", "gdiascabral/comprovantes-releases")
+REPO = REPOS[0]
+_LATEST = "https://api.github.com/repos/{repo}/releases/latest"
+_TAG = "https://api.github.com/repos/{repo}/releases/tags/{tag}"
+_ZIP = "https://github.com/{repo}/releases/download/{tag}/codigo.zip"
+#: O endereço que ignora prévia, no primeiro dono (ver o CLAUDE.md, "o portão
+#: não é código nosso").
+API_LATEST = _LATEST.format(repo=REPO)
+
+#: Quem respondeu por último. Serve ao "baixe manualmente em", que tem de
+#: apontar para um endereço que existe. Enquanto ninguém respondeu, vale o
+#: nome velho: antes da transferência ele é o repositório, e depois ele
+#: redireciona para o novo.
+_repo_que_respondeu = ""
+
+
+def _pedir(modelo: str, preferido: str = "", **kw):
+    """`requests.get` no primeiro dono que responder algo que não seja 404.
+
+    Devolve `(resposta, repo)`. `modelo` é um endereço com `{repo}` (e o que
+    mais vier em `kw` além de `timeout`). `preferido` vai na frente da ordem:
+    é o dono que acabou de responder à API, para o download não bater num 404
+    à toa. 404 no último dono sobe como sempre subiu (`raise_for_status`), e
+    qualquer outra falha sobe na hora, sem tentar o dono seguinte."""
+    global _repo_que_respondeu
+    import requests
+    timeout = kw.pop("timeout")
+    ordem = [preferido] + [r for r in REPOS if r != preferido] \
+        if preferido in REPOS else list(REPOS)
+    for i, repo in enumerate(ordem):
+        r = requests.get(modelo.format(repo=repo, **kw), timeout=timeout)
+        if r.status_code == 404 and i < len(ordem) - 1:
+            _logar(f"{repo} respondeu 404; tentando {ordem[i + 1]}")
+            continue
+        r.raise_for_status()
+        _logar(f"releases: {repo} respondeu")
+        _repo_que_respondeu = repo
+        return r, repo
+    raise AssertionError("inalcançável: o último dono sempre retorna ou sobe")
+
+
+def _repo_para_o_usuario() -> str:
+    return _repo_que_respondeu or REPOS[-1]
 
 
 # ------------------------------------------------------------ utilidades
@@ -204,12 +256,11 @@ def _atualizar_codigo(pasta: Path, emb: Path):
     A pasta anterior fica guardada como `codigo_velha` — são ~370 KB, e é o
     caminho de volta que não depende de rede: renomeá-la para `codigo` desfaz
     a atualização mesmo com o GitHub fora do ar."""
-    import requests
     travada = _tag_travada(pasta.parent)
-    api = (f"https://api.github.com/repos/{REPO}/releases/tags/{travada}"
-           if travada else API_LATEST)
-    r = requests.get(api, timeout=5)
-    r.raise_for_status()
+    if travada:
+        r, repo = _pedir(_TAG, tag=travada, timeout=5)
+    else:
+        r, repo = _pedir(_LATEST, timeout=5)
     alvo = r.json().get("tag_name") or ""
     if not _tupla(alvo):
         return
@@ -222,15 +273,16 @@ def _atualizar_codigo(pasta: Path, emb: Path):
             return
     # Pela TAG, e não por `latest/download`: é o mesmo endereço quando não há
     # trava, e é o único que sabe baixar uma release anterior quando há.
-    url = f"https://github.com/{REPO}/releases/download/{alvo}/codigo.zip"
+    # O dono que respondeu à API vai na frente: perguntar ao outro antes seria
+    # um 404 garantido.
     # Pasta EXCLUSIVA desta execução. O nome fixo em %TEMP% era compartilhado
     # entre duas instâncias abertas ao mesmo tempo (e entre usuários da mesma
     # máquina): uma sobrescrevia o download da outra no meio da extração.
     trabalho = Path(tempfile.mkdtemp(prefix="comprovantes_upd_"))
     try:
         tmp = trabalho / "codigo.zip"
-        with requests.get(url, timeout=(15, 60)) as resp:
-            resp.raise_for_status()
+        resp, _ = _pedir(_ZIP, preferido=repo, tag=alvo, timeout=(15, 60))
+        with resp:
             esperado = int(resp.headers.get("content-length") or 0)
             tmp.write_bytes(resp.content)
         # A MESMA conferência que o download do exe já fazia, e que faltava
@@ -369,13 +421,12 @@ def _url_do_exe(release="") -> tuple[str, str]:
     Deduzir a URL do nome do arquivo local dava 404 silencioso assim que
     alguém renomeava o executável — e renomear é comum, o app fica numa pasta
     própria e o nome vira o que a pessoa quiser. A release sabe o nome certo."""
-    import requests
     if not isinstance(release, dict):
         tag = str(release or "").strip()
-        api = (f"https://api.github.com/repos/{REPO}/releases/tags/{tag}"
-               if tag else API_LATEST)
-        r = requests.get(api, timeout=15)
-        r.raise_for_status()
+        if tag:
+            r, _ = _pedir(_TAG, tag=tag, timeout=15)
+        else:
+            r, _ = _pedir(_LATEST, timeout=15)
         release = r.json() or {}
     for a in (release.get("assets") or []):
         nome = a.get("name") or ""
@@ -551,7 +602,7 @@ def _oferecer_motor_novo(minimo: str, tag: str = "") -> bool:
             "Atualização não concluída",
             f"Não consegui localizar o app novo na release.\nMotivo: {e}\n\n"
             "O app vai abrir na versão atual. Tente de novo mais tarde ou "
-            f"baixe manualmente em:\ngithub.com/{REPO}/releases")
+            f"baixe manualmente em:\ngithub.com/{_repo_para_o_usuario()}/releases")
         raiz.destroy()
         return False
     novo = Path(tempfile.mkdtemp(prefix="comprovantes_exe_")) / (
@@ -565,7 +616,7 @@ def _oferecer_motor_novo(minimo: str, tag: str = "") -> bool:
             "Atualização não concluída",
             f"Não consegui baixar o app completo.\nMotivo: {motivo}\n\n"
             "O app vai abrir na versão atual. Tente de novo mais tarde ou "
-            f"baixe manualmente em:\ngithub.com/{REPO}/releases")
+            f"baixe manualmente em:\ngithub.com/{_repo_para_o_usuario()}/releases")
         raiz.destroy()
         return False
     _logar(f"download do motor ok ({novo.stat().st_size // (1024*1024)} MB); trocando")

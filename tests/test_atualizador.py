@@ -263,6 +263,7 @@ class _Resposta:
         self._corpo = corpo or {}
         self.content = conteudo
         self.headers = cabecalhos or {}
+        self.status_code = 200
 
     def raise_for_status(self):
         pass
@@ -625,7 +626,11 @@ def test_sem_nenhuma_liberada_o_app_abre_com_o_que_tem(tmp_path, monkeypatch):
 
     assert atualizador.preparar_codigo() == pasta
     assert (pasta / "versao.txt").read_text(encoding="utf-8").strip() == "v1.0.77"
-    assert falso.urls == [atualizador.API_LATEST], \
+    # Uma pergunta ao `latest` por dono (10/12/2026): o 404 de "nada liberado"
+    # é igual ao de "repositório não está aqui", então o segundo dono também é
+    # consultado. O que este teste protege é que nada seja BAIXADO.
+    assert falso.urls == [atualizador._LATEST.format(repo=r)
+                          for r in atualizador.REPOS], \
         "baixou alguma coisa sem haver release liberada"
     assert any("404" in m for m in registro), registro
 
@@ -863,3 +868,147 @@ def test_a_casca_presa_de_uma_abertura_anterior_e_tentada_de_novo(tmp_path,
     _fingir_rede(monkeypatch, _RequestsFalso("v1.0.78", _codigo_zip("v1.0.78")))
     atualizador._atualizar_codigo(pasta, emb)
     assert not antiga.parent.exists()
+
+
+# ------------------------------------- dois donos para o repositório (10/12/2026)
+# Os repositórios saem de `gdiascabral` para a conta da empresa, `DEVMoraisEng`,
+# numa noite combinada. A constante do repositório mora no MOTOR, então o exe
+# que está nas máquinas tem de funcionar ANTES e DEPOIS da transferência sem
+# depender de hora certa: pergunta primeiro ao dono novo e, só se ele responder
+# 404 (o repositório ainda não está lá), ao dono velho. Qualquer outra falha
+# (rede, 5xx, timeout) é falha — cair para o outro dono nela esconderia um
+# GitHub fora do ar atrás de uma segunda tentativa.
+
+_NOVO = "DEVMoraisEng/comprovantes-releases"
+_VELHO = "gdiascabral/comprovantes-releases"
+
+
+class _ErroDeRede(Exception):
+    """O que o `requests` levanta num timeout: exceção no `get`, sem resposta."""
+
+
+class _DoisDonos(_GitHubFalso):
+    """O `_GitHubFalso`, mas sabendo de quem é cada endereço.
+
+    `onde` diz em qual dono o repositório existe hoje; o outro responde 404,
+    como o GitHub responde a repositório que não existe. `falha` põe um
+    defeito num dono: um status (500) ou "timeout"."""
+
+    def __init__(self, releases, onde, falha=None, minimos=None):
+        super().__init__(releases, minimos)
+        self.onde = onde
+        self.falha = dict(falha or {})
+
+    def get(self, url, **kw):
+        dono = next((d for d in (_NOVO, _VELHO) if f"/{d}/" in url), None)
+        assert dono, f"endereço fora dos dois repositórios: {url}"
+        if dono in self.falha:
+            self.urls.append(url)
+            if self.falha[dono] == "timeout":
+                raise _ErroDeRede("Read timed out")
+            return _RespostaGitHub(status=self.falha[dono])
+        if dono != self.onde:
+            self.urls.append(url)
+            return _RespostaGitHub(status=404)
+        return super().get(url, **kw)
+
+
+def _so_liberada(tag="v2.0.330"):
+    return [_release(tag)]
+
+
+def test_a_ordem_e_dono_novo_primeiro_e_velho_depois():
+    assert atualizador.REPOS == (_NOVO, _VELHO)
+
+
+def test_404_no_dono_novo_usa_o_velho(tmp_path, monkeypatch):
+    """Antes da transferência: o dono novo ainda não tem o repositório."""
+    pasta, emb = _instalado(tmp_path, "v2.0.322")
+    registro = []
+    falso = _DoisDonos(_so_liberada(), onde=_VELHO)
+    monkeypatch.setattr(atualizador, "_logar", registro.append)
+    monkeypatch.setitem(sys.modules, "requests", falso)
+    atualizador._atualizar_codigo(pasta, emb)
+    assert (pasta / "versao.txt").read_text(encoding="utf-8").strip() == "v2.0.330"
+    assert falso.urls[0] == f"https://api.github.com/repos/{_NOVO}/releases/latest"
+    assert falso.urls[1] == f"https://api.github.com/repos/{_VELHO}/releases/latest"
+    assert any(_VELHO in m and "respondeu" in m for m in registro), registro
+
+
+def test_200_no_dono_novo_nunca_pergunta_ao_velho(tmp_path, monkeypatch):
+    """Depois da transferência: o dono velho não é chamado nem no download."""
+    pasta, emb = _instalado(tmp_path, "v2.0.322")
+    registro = []
+    falso = _DoisDonos(_so_liberada(), onde=_NOVO)
+    monkeypatch.setattr(atualizador, "_logar", registro.append)
+    monkeypatch.setitem(sys.modules, "requests", falso)
+    atualizador._atualizar_codigo(pasta, emb)
+    assert (pasta / "versao.txt").read_text(encoding="utf-8").strip() == "v2.0.330"
+    assert not any(_VELHO in u for u in falso.urls), falso.urls
+    assert any(_NOVO in m and "respondeu" in m for m in registro), registro
+
+
+def test_o_exe_tambem_cai_para_o_dono_velho_no_404(monkeypatch):
+    falso = _DoisDonos([_release("v2.0.330", previa=True)], onde=_VELHO)
+    _fingir_rede(monkeypatch, falso)
+    url, _ = atualizador._url_do_exe("v2.0.330")
+    assert "/releases/download/v2.0.330/" in url
+    assert falso.urls == [
+        f"https://api.github.com/repos/{_NOVO}/releases/tags/v2.0.330",
+        f"https://api.github.com/repos/{_VELHO}/releases/tags/v2.0.330"]
+
+
+@pytest.mark.parametrize("defeito", [500, 503, "timeout"])
+def test_falha_que_nao_e_404_no_dono_novo_e_erro_sem_cair_no_velho(
+        tmp_path, monkeypatch, defeito):
+    """Um GitHub fora do ar não pode virar "tentei o outro e deu certo"."""
+    pasta, emb = _instalado(tmp_path, "v2.0.322")
+    falso = _DoisDonos(_so_liberada(), onde=_VELHO, falha={_NOVO: defeito})
+    _fingir_rede(monkeypatch, falso)
+    with pytest.raises((_Erro404, _ErroDeRede)):
+        atualizador._atualizar_codigo(pasta, emb)
+    assert not any(_VELHO in u for u in falso.urls), falso.urls
+    assert (pasta / "versao.txt").read_text(encoding="utf-8").strip() == "v2.0.322"
+
+
+def test_404_nos_dois_donos_continua_sendo_404(tmp_path, monkeypatch):
+    """Sem release liberada em lugar nenhum: o erro sobe como antes, e o
+    `preparar_codigo` o registra e abre o app com o que tem."""
+    pasta, emb = _instalado(tmp_path, "v2.0.322")
+    falso = _DoisDonos([_release("v2.0.330", previa=True)], onde=_NOVO)
+    _fingir_rede(monkeypatch, falso)
+    with pytest.raises(_Erro404):
+        atualizador._atualizar_codigo(pasta, emb)
+    assert all(u.endswith("/releases/latest") for u in falso.urls), falso.urls
+
+
+class _MessageboxQueGuarda(_MessageboxFalso):
+    """Responde "sim" à pergunta e guarda o TEXTO dos avisos."""
+
+    def __init__(self):
+        super().__init__()
+        self.textos = []
+
+    def askyesno(self, titulo, _texto):
+        self.perguntas.append(titulo)
+        return True
+
+    def showwarning(self, titulo, texto):
+        self.avisos.append(titulo)
+        self.textos.append(texto)
+
+
+@pytest.mark.parametrize("onde", [_VELHO, _NOVO])
+def test_baixe_manualmente_aponta_para_o_dono_que_respondeu(monkeypatch, onde):
+    monkeypatch.setattr(atualizador, "_logar", lambda *_: None)
+    tk = _TkinterFalso()
+    tk.messagebox = _MessageboxQueGuarda()
+    monkeypatch.setitem(sys.modules, "tkinter", tk)
+    monkeypatch.setitem(sys.modules, "requests",
+                        _DoisDonos([_release("v2.0.330")], onde=onde))
+    monkeypatch.setattr(atualizador, "_baixar_com_progresso",
+                        lambda *a, **k: (False, "queda de rede"))
+    assert atualizador._oferecer_motor_novo("v2.0.330", "v2.0.330") is False
+    assert tk.messagebox.avisos, "não chegou ao aviso de download falhado"
+    texto = " ".join(tk.messagebox.textos)
+    assert f"github.com/{onde}/releases" in texto, texto
