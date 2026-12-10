@@ -1320,10 +1320,10 @@ def baixar_conta(cli, numero: str, inicio: str, fim: str, pasta,
                 if len(pendentes) < len(no_periodo):
                     log(f"    {len(no_periodo) - len(pendentes)} já baixado(s) antes")
 
-                for item, html in detalhar(cli.page, pendentes):
+                for item, pagina in detalhar(cli.page, pendentes):
                     try:
                         alvo = nome_livre(destino, nome_do_comprovante(item, numero))
-                        gravar_comprovante(cli.ctx, html, alvo)
+                        gravar_comprovante(cli.ctx, pagina, alvo)
                         # O favorecido e a Observação só existem DENTRO do
                         # comprovante — a lista do Sicoob não os traz. Por isso
                         # aqui o PDF é lido, e no Inter não: lá o JSON já tem tudo.
