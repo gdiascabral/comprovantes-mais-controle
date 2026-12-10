@@ -131,15 +131,38 @@ def recorte_da_tela(page, elemento):
     as linhas vizinhas; o da página inteira bate com o `bounding_box`."""
     import io
     from PIL import Image
-    caixa = elemento.bounding_box()
-    if not caixa or caixa["y"] < 0 or caixa["width"] <= 0 or caixa["height"] <= 0:
-        return None
-    razao = float(page.evaluate("window.devicePixelRatio") or 1)
-    tela = Image.open(io.BytesIO(page.screenshot()))
-    corte = tuple(round(v * razao) for v in (caixa["x"], caixa["y"],
-                                             caixa["x"] + caixa["width"],
-                                             caixa["y"] + caixa["height"]))
-    return tela.crop(corte), caixa["x"]
+    for vez in range(TENTATIVAS_RECORTE):
+        if vez:
+            page.wait_for_timeout(ESPERA_RECORTE_MS)
+        caixa = elemento.bounding_box()
+        if not caixa or caixa["y"] < 0 or caixa["width"] <= 0 or caixa["height"] <= 0:
+            return None
+        razao = float(page.evaluate("window.devicePixelRatio") or 1)
+        tela = Image.open(io.BytesIO(page.screenshot()))
+        corte = tuple(round(v * razao) for v in (caixa["x"], caixa["y"],
+                                                 caixa["x"] + caixa["width"],
+                                                 caixa["y"] + caixa["height"]))
+        pedaco = tela.crop(corte)
+        if not em_branco(pedaco):
+            return pedaco, caixa["x"]
+    return None
+
+
+#: Recorte de uma cor só = a tela ainda não tinha desenhado o elemento.
+#: Medido nas Provas de saldos de 08 a 10/12/2026: os prints do Inter da
+#: BURITIS e da VXZ saíram como uma faixa branca (651 e 750 bytes) com o saldo
+#: lido certo pela API — o print era tirado antes de a página pintar. Tenta de
+#: novo; não pintou, devolve None e quem chamou cai no print da tela inteira.
+TENTATIVAS_RECORTE = 4
+ESPERA_RECORTE_MS = 750
+
+
+def em_branco(imagem) -> bool:
+    """True se a imagem é de uma cor só (ou vazia)."""
+    if imagem is None or imagem.width <= 0 or imagem.height <= 0:
+        return True
+    menor, maior = imagem.convert("L").getextrema()
+    return menor == maior
 
 
 def empilhar(imagens, vao: int = 12):

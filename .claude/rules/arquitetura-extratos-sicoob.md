@@ -173,3 +173,13 @@ paths:
   tela parada até `TEMPO_TELA_PARADA` (10 s) olhando a cada 0,5 s. O tempo
   de cada passo vai ao Registro ("tempos: Chrome … · QR … · saldo … · print
   … · total …", `Cronometro`). Nada disso foi medido ao vivo ainda.
+
+## Login lento não derruba a leitura (10/12/2026)
+
+A Prova de saldos de 10/12/2026 deu "Timeout 45000ms exceeded" nas 24 contas
+do Sicoob sem pedir o login: o `goto` da tela de login esperava o evento
+`load` com o prazo padrão de 45 s. `SicoobClient._abrir_login` abre com
+`domcontentloaded` e `TEMPO_ABRIR_LOGIN` (90 s); estourou com o Chrome já no
+Sicoob, segue para o `wait_for_selector` do login (10 min); nem saiu da aba
+em branco, tenta mais uma vez e para com `ChromeNaoAbriu` ("O site do Sicoob
+não abriu…"), nunca com o "Timeout" cru. Testes: `tests/test_sicoob_login_lento.py`.
