@@ -64,7 +64,7 @@ nome de empresa. Para ligar:
 3. Branch **`main`**, pasta **`/docs`**, Save
 4. Esperar o Pages publicar (alguns minutos na primeira vez)
 5. Abrir e confirmar que responde:
-   `https://gdiascabral.github.io/comprovantes-mais-controle/confirmado.html`
+   `https://devmoraiseng.github.io/comprovantes-mais-controle/confirmado.html`
 6. Só então pôr esse endereço no painel **e** no `config.toml`, no mesmo dia
 
 Repositório público servindo `docs/` publica **tudo** que está em `docs/`. Hoje

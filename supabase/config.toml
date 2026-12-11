@@ -174,10 +174,10 @@ enabled = true
 # A saida provavel, e a mais barata, e o GitHub Pages deste proprio
 # repositorio servindo a pasta `docs/`: `docs/confirmado.html` ja esta neste
 # PR, e o endereco seria
-#   https://gdiascabral.github.io/comprovantes-mais-controle/confirmado.html
+#   https://devmoraiseng.github.io/comprovantes-mais-controle/confirmado.html
 # Como ligar: Settings -> Pages -> Deploy from a branch -> main, pasta /docs.
 # Ver `docs/SUPABASE-PAINEL.md`.
-site_url = "https://gdiascabral.github.io/comprovantes-mais-controle/confirmado.html"
+site_url = "https://devmoraiseng.github.io/comprovantes-mais-controle/confirmado.html"
 # The public URL that Auth serves on. Defaults to the API external URL with `/auth/v1` appended.
 # external_url = ""
 # A list of *exact* URLs that auth providers are permitted to redirect to post authentication.
