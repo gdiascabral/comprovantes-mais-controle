@@ -34,6 +34,7 @@ import io
 import re
 from collections import defaultdict
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1186,6 +1187,122 @@ def quem_o_documento_diz_reembolsar(item: dict, overview=None) -> str:
 _MANDA_PAGAR = re.compile(
     r"\b(?:REEMBOLSAR|PAGAR\s+PARA)\s+(.+?)\s*(?:[-–—:]|\bPIX\b|\bCHAVE\b|$)",
     re.I | re.M)
+
+
+#: Verbo que transforma a chave escrita na observação numa ORDEM de pagar
+#: (dono, 11/12/2026: "tem que ler a observação SEMPRE … 'pagar via pix',
+#: 'reembolsar xxx' … essa informação tem que sobrepor a forma de pagar do
+#: cadastro"). Só verbo e o substantivo "reembolso": "pagamento dia 15",
+#: "pgto" e "devolução" aparecem em observação que só CITA um contato
+#: (revisão de dinheiro, 11/12/2026).
+_ORDEM_DE_PAGAR = re.compile(
+    r"\b(?:reembols\w*|ressarcir|ressarça|pagar|pague|transferir|transfira|"
+    r"depositar|deposite|devolver|devolva)\b", re.I)
+
+#: A chave tem de vir logo depois de "PIX", "CHAVE" ou do verbo — não solta
+#: no texto: até 25 caracteres entre os dois, sem ponto, vírgula ou
+#: ponto e vírgula no meio ("Pagar via pix; dúvidas <e-mail>" não é ordem).
+_ANTES_DA_CHAVE = re.compile(
+    r"(?:\bpix\b|\bchave\b|\breembols\w*|\bpagar\s+para\b|\btransferir\s+para\b|"
+    r"\bdepositar\s+para\b|\bdevolver\s+para\b)[^;.,\n]{0,25}$", re.I)
+
+#: Pagamento JÁ feito, ou ordem negada: a observação registra, não manda.
+_JA_FEITO_OU_NEGADO = re.compile(
+    r"\b(?:pago|paga|pagos|feito|feita|realizad\w*|efetuad\w*|enviado|"
+    r"j[aá]\s+(?:pag|transfer|deposit|reembols)\w*|n[aã]o\s+(?:pag|transfer|deposit|reembols)\w*)\b",
+    re.I)
+
+#: "Pagar via Pix" sem chave escrita: a forma de pagar é Pix, pela chave do
+#: cadastro, mesmo com o título lançado como boleto.
+_PAGAR_VIA_PIX = re.compile(
+    r"\b(?:pagar|pague)\s+(?:via|por|pelo|no|em|com)\s+pix\b", re.I)
+
+#: Pagar só PARTE a alguém ("PAGAR 8.000,00 PARA X / A DIFERENÇA AO Y"): a
+#: chave não leva o título inteiro.
+_SO_UMA_PARTE = re.compile(
+    r"(?:\b(?:diferen[cç]a|restante|resto|saldo|parte|metade|parcela)\b|%)", re.I)
+#: Valor escrito, com ou sem centavos: "8.000,00", "R$ 8.000", "8000 reais".
+_VALOR_ESCRITO = re.compile(
+    r"R\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d{2})?(?![\d.,])|\d+(?:,\d{2})?(?![\d.,]))"
+    r"|(?<![\d.,])(\d{1,3}(?:\.\d{3})*,\d{2})(?![\d,])"
+    r"|(?<![\d.,])(\d{1,3}(?:\.\d{3})*|\d+)\s*reais\b", re.I)
+#: Telefone só vale declarado: onze dígitos crus com DV de CPF errado parecem
+#: celular, e o QR sairia para o telefone de outra pessoa.
+_TELEFONE_DECLARADO = re.compile(r"\b(?:cel\w*|telefone|fone|whats\w*|zap)\b|\+55|\(\d{2}\)",
+                                 re.I)
+
+
+def _valores_escritos(texto: str) -> list[Decimal]:
+    saida = []
+    for grupos in _VALOR_ESCRITO.findall(texto or ""):
+        v = next(g for g in grupos if g)
+        saida.append(Decimal(v.replace(".", "").replace(",", ".")))
+    return saida
+
+
+def ordem_da_observacao(comentario, valor) -> str:
+    """A chave Pix que a observação MANDA pagar, ou "".
+
+    Pedido do dono de 11/12/2026, depois de um reembolso ficar 5 dias sem
+    pagar: o título era de uma concessionária, lançado como boleto, e a
+    observação dizia "Reembolso Pix <cpf> - <pessoa>". O app só usava a chave
+    da observação em título com NF/OC, e a linha caiu em "sem forma de pagar".
+    A observação manda: havendo verbo de pagar/reembolsar e UMA chave de tipo
+    conhecido (`chave_unica_da_observacao`, CPF/CNPJ com DV fechando) logo
+    depois de "PIX"/"CHAVE"/do verbo, a chave é a forma de pagar, por cima do
+    boleto e do cadastro.
+
+    Falha fechada (a linha continua como antes, à mão): pagamento já feito ou
+    negado ("pago", "efetuado", "não pagar"); valor escrito diferente do da
+    linha; "diferença/resto/parte/%" — a ordem é de pagar só parte a essa
+    pessoa, e a chave levaria o título inteiro; telefone sem ser declarado."""
+    t = str(comentario or "")
+    if not t.strip() or not _ORDEM_DE_PAGAR.search(t) or _JA_FEITO_OU_NEGADO.search(t):
+        return ""
+    chave = chave_unica_da_observacao(t)
+    if not chave:
+        return ""
+    i = t.find(chave)
+    if i < 0 or not _ANTES_DA_CHAVE.search(t[:i]):
+        return ""
+    tipo = regras.tipo_de_chave_pix(chave)
+    if tipo in (regras.CHAVE_CPF, regras.CHAVE_CNPJ) and not regras.documento_valido(chave):
+        return ""
+    if tipo == regras.CHAVE_TELEFONE and not _TELEFONE_DECLARADO.search(t):
+        return ""
+    if _SO_UMA_PARTE.search(t):
+        return ""
+    try:
+        v = Decimal(str(valor)).quantize(Decimal("0.01"))
+    except Exception:
+        return ""
+    if any(abs(x - v) >= Decimal("0.01") for x in _valores_escritos(t)):
+        return ""
+    return chave
+
+
+def observacao_manda_pix_do_cadastro(comentario) -> bool:
+    """"Pagar via Pix" sem chave escrita (dono, 11/12/2026): Pix pela chave do
+    cadastro, mesmo com o título lançado como boleto. Nunca quando a frase
+    registra pagamento feito ou nega ("pagamento via pix efetuado", "NÃO
+    pagar via pix")."""
+    t = str(comentario or "")
+    return (bool(_PAGAR_VIA_PIX.search(t)) and not _JA_FEITO_OU_NEGADO.search(t)
+            and not _SO_UMA_PARTE.search(t) and not chave_unica_da_observacao(t))
+
+
+def nome_da_ordem(comentario, chave: str) -> str:
+    """Quem recebe, como a observação escreve: "REEMBOLSAR X" / "PAGAR PARA X",
+    ou o nome logo depois da chave ("Reembolso Pix <cpf> - Fulano de Tal")."""
+    quem = quem_a_observacao_manda_pagar(comentario)
+    if quem:
+        return quem
+    t = str(comentario or "")
+    i = t.find(chave)
+    if i < 0:
+        return ""
+    m = re.match(r"[\s\-–—:,/]*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'. ]{2,80})", t[i + len(chave):])
+    return re.sub(r"\s+", " ", m.group(1)).strip(" .") if m else ""
 
 
 def quem_a_observacao_manda_pagar(comentario) -> str:
@@ -2460,6 +2577,20 @@ def montar_registros(lancamentos, anexos: dict, overviews: dict, textos: dict,
                         autorizado_por = ("anexo" if autorizacoes
                                           else "regra do favorecido")
 
+        # A observação manda (dono, 11/12/2026): chave escrita com ordem de
+        # pagar/reembolsar, ou "pagar via Pix" com a chave do cadastro. Vale
+        # por cima do boleto e do cadastro; o aviso "PAGAR PARA" anexado
+        # continua na frente (é o papel de quem pede, com a chave dele).
+        ordem_obs, nome_ordem, via_pix_obs = "", "", False
+        if not item.get("paid") and cls != "PAGAR_PARA":
+            ordem_obs = ordem_da_observacao(coment, valor)
+            if ordem_obs:
+                nome_ordem = nome_da_ordem(coment, ordem_obs)
+            elif (observacao_manda_pix_do_cadastro(coment)
+                  and socio is None and not autorizado_por):
+                cand = extrair_chave_pix(pago_para) if pago_para else ""
+                via_pix_obs = parece_chave_pix(cand)
+
         if cls == "PAGAR_PARA":
             tipo = "Pix"
             tem_documento = True
@@ -2533,6 +2664,28 @@ def montar_registros(lancamentos, anexos: dict, overviews: dict, textos: dict,
                               f"(documento: {pessoa.origem})")
             elif pessoa.impedimento:
                 avisos.append(pessoa.impedimento)
+        elif ordem_obs:
+            # A observação ganha do sócio e da autorização: a linha deixa de
+            # ser "reembolso de sócio" ou "paga pela autorização" (revisão de
+            # dinheiro, 11/12/2026), senão o status e o nível mentiriam.
+            socio, autorizado_por = None, ""
+            if tipo != "Pix" and files:
+                avisos.append("O título veio como BOLETO, mas a observação manda "
+                              "pagar por Pix: NÃO pagar o boleto")
+            tipo, dados, tem_documento, onde = "Pix", ordem_obs, True, None
+            chave_da_observacao = True
+            obs = ("A observação manda pagar por Pix"
+                   + (f" a {nome_ordem}" if nome_ordem else "")
+                   + " — chave da observação, NÃO o boleto nem o cadastro")
+        elif via_pix_obs:
+            if tipo != "Pix" and files:
+                avisos.append("O título veio como BOLETO, mas a observação manda "
+                              "pagar por Pix: NÃO pagar o boleto")
+            tipo, dados, tem_documento, onde = "Pix", extrair_chave_pix(pago_para), True, None
+            # À mão, como toda forma de pagar tirada da observação: fora da
+            # remessa e com o Copiar travado (revisão de dinheiro, 11/12/2026).
+            chave_da_observacao = True
+            obs = "A observação manda pagar por Pix — chave do cadastro"
         elif socio is not None:
             tipo, dados, tem_documento, onde = "Pix", chave_socio, True, None
             pessoa = socio
@@ -2805,6 +2958,8 @@ def montar_registros(lancamentos, anexos: dict, overviews: dict, textos: dict,
                               and mesma_chave(chave_obs, dados))
         olhar = regras.precisa_de_olhar_humano(coment, favorecido, regras_forn,
                                                chave_e_a_paga=chave_e_a_paga)
+        if via_pix_obs and not olhar:
+            olhar = "a observação manda pagar por Pix (chave do cadastro, não o boleto)"
         if chave_da_observacao and not olhar:
             olhar = "a chave Pix veio da observação do lançamento"
         if olhar:
@@ -3043,6 +3198,11 @@ def montar_registros(lancamentos, anexos: dict, overviews: dict, textos: dict,
             # Bancários passou pelas travas de 22/10 (`chave_dos_dados_bancarios`).
             "pago_pela_autorizacao": autorizado_por == "anexo",
             "pix_da_observacao": pix_da_observacao,
+            # A linha paga a chave que a OBSERVAÇÃO manda (dono, 11/12/2026):
+            # o HTML das PF monta o QR dela atrás do "Conferi" em vez de
+            # bloquear como "pague à mão". Leva o nome escrito para o QR.
+            "pix_pela_observacao": bool(ordem_obs) and not item.get("paid"),
+            "nome_da_observacao": nome_ordem,
             # Leitura por IA do anexo escrito à mão (`ia_do_dia`): None quando
             # nenhum anexo desta linha foi para ela. Só o `nivel.py` e os HTML a leem.
             "leitura_ia": _leitura_ia_do_item(
@@ -3109,7 +3269,7 @@ def montar_registros(lancamentos, anexos: dict, overviews: dict, textos: dict,
                  or nome_do_reembolso(files)) if cls == "PAGAR_PARA"
                 else (quem_o_documento_diz_reembolsar(item, overview)
                       if documento_declara_reembolso(item, overview)
-                      else quem_a_observacao_manda_pagar(coment))),
+                      else (quem_a_observacao_manda_pagar(coment) or nome_ordem))),
             # Só a linha liberada na tela do dia leva a chave: as da Remessa
             # saem com o MESMO dicionário de sempre.
             **({"bloqueio_liberado": liberado_de} if liberado_de else {}),
