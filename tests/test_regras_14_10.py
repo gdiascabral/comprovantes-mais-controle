@@ -131,13 +131,18 @@ def test_titulo_de_boleto_sem_boleto_paga_pela_chave_da_observacao():
     assert linha["reembolso_para"] == "EMPRESA EXEMPLO"
 
 
-def test_sem_oc_nem_nf_a_chave_da_observacao_nao_basta():
+def test_sem_oc_nem_nf_a_ordem_da_observacao_basta():
+    """Revogado pelo dono em 11/12/2026 ("tem que ler a observação SEMPRE"): a
+    chave com ordem de pagar paga mesmo sem NF/OC, à mão. Ver
+    `tests/test_observacao_manda_2026_12_11.py`."""
     item = _lanc(tradePayablePaymentMethod="Boleto", paidToBankAccount=None,
                  documentNumber="")
     overview = {"comment": "PAGAR PARA EMPRESA EXEMPLO PIX: 11.222.333/0001-81"}
     anexos = {"T-L1": [_anexo("PEDIDO"), _anexo("outro")]}
     res = relatorio.montar_registros([item], anexos, {"L1": overview}, {})
-    assert res.contas == {}
+    linha, = _linhas(res)
+    assert linha["dados"] == "11.222.333/0001-81"
+    assert linha["status"] == "ATENÇÃO — pagar à mão"
 
 
 def test_quem_a_observacao_manda_pagar():

@@ -305,6 +305,7 @@ def item_do_registro(conta: str, r: dict, titulo_id: str = "", original: str = "
     # - o resto das ATENÇÕES (a mesma régua do Copiar das PJ): o código fica
     #   ESCONDIDO atrás de "conferi — mostrar o código".
     duro = bloqueio_duro(r)
+    conferir_obs = ""
     if duro == MOTIVO_A_MAO and str(tipo).upper() == "PIX":
         # O único bloqueio é o "pague à mão" e a observação é o copia-e-cola
         # deste lançamento: vira QR, escondido atrás do "conferi".
@@ -319,12 +320,23 @@ def item_do_registro(conta: str, r: dict, titulo_id: str = "", original: str = "
                         alertas=avisos, notas=[], titulo_id=titulo_id, escondido=True)
         if porque:
             duro = f"{duro} ({porque})"
+        elif r.get("pix_pela_observacao") and dados and not _copia_e_cola(dados):
+            # A observação MANDA pagar esta chave (dono, 11/12/2026: "essa
+            # informação tem que sobrepor a forma de pagar do cadastro"). O QR
+            # sai pela chave dela, escondido atrás do "conferi", nunca solto.
+            duro = ""
+            conferir_obs = ("a chave Pix veio da OBSERVAÇÃO do lançamento, não do "
+                            "cadastro — confira o nome que o banco mostra"
+                            + (f" ({r.get('nome_da_observacao')})"
+                               if r.get("nome_da_observacao") else ""))
     if duro:
         return Item(conta=conta, registro=r,
                     grupo="BOLETO" if tipo.upper().startswith("BOLETO") else "PIX",
                     codigos=[], alertas=[f"NÃO PAGAR POR AQUI: {duro}"],
                     notas=[], titulo_id=titulo_id)
     conferir = html_pagamentos._motivo_do_bloqueio(r)
+    if conferir_obs:
+        conferir = "; ".join(filter(None, [conferir_obs, conferir]))
     if conferir:
         alertas.append(f"CONFIRA ANTES DE PAGAR: {conferir}")
     if tipo.upper().startswith("BOLETO"):
@@ -341,7 +353,9 @@ def item_do_registro(conta: str, r: dict, titulo_id: str = "", original: str = "
         elif dados:
             chave, tipo_ch = chave_normalizada(dados, original)
             if chave:
-                nome = (r.get("reembolso_nome") if r.get("reembolso") else "") or r.get("favorecido")
+                nome = ((r.get("reembolso_nome") if r.get("reembolso") else "")
+                        or (r.get("nome_da_observacao") if r.get("pix_pela_observacao") else "")
+                        or r.get("favorecido"))
                 desc = descricao_do_pix(r, chave)
                 br = pix_estatico(chave, valor, nome or "", desc)
                 codigos.append((f"QR Pix montado pela chave ({tipo_ch})", br, "qr", chave))
