@@ -1200,10 +1200,11 @@ _ORDEM_DE_PAGAR = re.compile(
     r"depositar|deposite|devolver|devolva)\b", re.I)
 
 #: A chave tem de vir logo depois de "PIX", "CHAVE" ou do verbo — não solta
-#: no texto. 0 a 60 caracteres entre os dois.
+#: no texto: até 25 caracteres entre os dois, sem ponto, vírgula ou
+#: ponto e vírgula no meio ("Pagar via pix; dúvidas <e-mail>" não é ordem).
 _ANTES_DA_CHAVE = re.compile(
     r"(?:\bpix\b|\bchave\b|\breembols\w*|\bpagar\s+para\b|\btransferir\s+para\b|"
-    r"\bdepositar\s+para\b|\bdevolver\s+para\b)[^\n]{0,60}$", re.I)
+    r"\bdepositar\s+para\b|\bdevolver\s+para\b)[^;.,\n]{0,25}$", re.I)
 
 #: Pagamento JÁ feito, ou ordem negada: a observação registra, não manda.
 _JA_FEITO_OU_NEGADO = re.compile(
@@ -1222,7 +1223,7 @@ _SO_UMA_PARTE = re.compile(
     r"(?:\b(?:diferen[cç]a|restante|resto|saldo|parte|metade|parcela)\b|%)", re.I)
 #: Valor escrito, com ou sem centavos: "8.000,00", "R$ 8.000", "8000 reais".
 _VALOR_ESCRITO = re.compile(
-    r"R\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{2})?|\d+(?:,\d{2})?)"
+    r"R\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d{2})?(?![\d.,])|\d+(?:,\d{2})?(?![\d.,]))"
     r"|(?<![\d.,])(\d{1,3}(?:\.\d{3})*,\d{2})(?![\d,])"
     r"|(?<![\d.,])(\d{1,3}(?:\.\d{3})*|\d+)\s*reais\b", re.I)
 #: Telefone só vale declarado: onze dígitos crus com DV de CPF errado parecem
@@ -2957,6 +2958,8 @@ def montar_registros(lancamentos, anexos: dict, overviews: dict, textos: dict,
                               and mesma_chave(chave_obs, dados))
         olhar = regras.precisa_de_olhar_humano(coment, favorecido, regras_forn,
                                                chave_e_a_paga=chave_e_a_paga)
+        if via_pix_obs and not olhar:
+            olhar = "a observação manda pagar por Pix (chave do cadastro, não o boleto)"
         if chave_da_observacao and not olhar:
             olhar = "a chave Pix veio da observação do lançamento"
         if olhar:

@@ -192,3 +192,15 @@ def test_html_pf_acusa_a_mesma_chave_e_valor_em_dois_lancamentos():
         linhas += [("PF", r) for r in _linhas(res)]
     its = html_pf.itens(linhas)
     assert all(any("MESMA CHAVE E VALOR" in a for a in it.alertas) for it in its)
+
+
+def test_pix_separado_da_chave_por_pontuacao_nao_vira_ordem():
+    o = relatorio.ordem_da_observacao
+    assert o("Pagar via pix; dúvidas financeiro@loja.test", 10) == ""
+    assert o("PAGAR PARA EMPRESA EXEMPLO PIX: 11.222.333/0001-81", 10) == "11.222.333/0001-81"
+
+
+def test_reais_sem_ponto_nao_sao_cortados():
+    o = relatorio.ordem_da_observacao
+    assert o(f"Reembolsar R$ 8000 pix {CPF}", 800) == ""
+    assert o(f"Reembolsar R$ 1500,00 pix {CPF}", 1500) == CPF
