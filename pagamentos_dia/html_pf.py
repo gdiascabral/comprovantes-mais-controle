@@ -399,7 +399,22 @@ def _acusar_repetidos(saida) -> None:
                 continue
             por_codigo.setdefault(re.sub(r"\D", "", conteudo) if cl == "barras" else conteudo,
                                   set()).add(id(it))
+    # A chave que a OBSERVAÇÃO manda pagar (dono, 11/12/2026) com o mesmo
+    # valor em dois lançamentos é o título lançado duas vezes: o boleto que
+    # acusaria a repetição não é mais lido (revisão de dinheiro, 11/12/2026).
     for it in saida:
+        if it.registro.get("pix_pela_observacao"):
+            k = ("obs", re.sub(r"\W", "", str(it.registro.get("dados") or "")).lower(),
+                 round(float(it.registro.get("valor") or 0), 2))
+            por_codigo.setdefault(k, set()).add(id(it))
+    for it in saida:
+        if it.registro.get("pix_pela_observacao"):
+            k = ("obs", re.sub(r"\W", "", str(it.registro.get("dados") or "")).lower(),
+                 round(float(it.registro.get("valor") or 0), 2))
+            if len(por_codigo.get(k, ())) > 1:
+                it.alertas.append(f"MESMA CHAVE E VALOR em {len(por_codigo[k])} "
+                                  "lançamentos — risco de pagar em dobro")
+                continue
         for rot, conteudo, cl, _t in it.codigos:
             if "chave" in rot:
                 continue

@@ -1189,31 +1189,54 @@ _MANDA_PAGAR = re.compile(
     re.I | re.M)
 
 
-#: Palavra que transforma a chave escrita na observação numa ORDEM de pagar
+#: Verbo que transforma a chave escrita na observação numa ORDEM de pagar
 #: (dono, 11/12/2026: "tem que ler a observação SEMPRE … 'pagar via pix',
 #: 'reembolsar xxx' … essa informação tem que sobrepor a forma de pagar do
-#: cadastro"). Sem uma delas a chave é só citada ("NF enviada para <e-mail>").
+#: cadastro"). Só verbo e o substantivo "reembolso": "pagamento dia 15",
+#: "pgto" e "devolução" aparecem em observação que só CITA um contato
+#: (revisão de dinheiro, 11/12/2026).
 _ORDEM_DE_PAGAR = re.compile(
-    r"\b(?:reembols\w*|ressarc\w*|devolv\w*|devoluc\w*|devoluç\w*|pagar|pague|"
-    r"pagamento|paga|pagto|pgto|pix\s+para|transferir|transfira|transferencia|"
-    r"transferência|depositar|deposite|deposito|depósito)\b", re.I)
+    r"\b(?:reembols\w*|ressarcir|ressarça|pagar|pague|transferir|transfira|"
+    r"depositar|deposite|devolver|devolva)\b", re.I)
+
+#: A chave tem de vir logo depois de "PIX", "CHAVE" ou do verbo — não solta
+#: no texto. 0 a 60 caracteres entre os dois.
+_ANTES_DA_CHAVE = re.compile(
+    r"(?:\bpix\b|\bchave\b|\breembols\w*|\bpagar\s+para\b|\btransferir\s+para\b|"
+    r"\bdepositar\s+para\b|\bdevolver\s+para\b)[^\n]{0,60}$", re.I)
+
+#: Pagamento JÁ feito, ou ordem negada: a observação registra, não manda.
+_JA_FEITO_OU_NEGADO = re.compile(
+    r"\b(?:pago|paga|pagos|feito|feita|realizad\w*|efetuad\w*|enviado|"
+    r"j[aá]\s+(?:pag|transfer|deposit|reembols)\w*|n[aã]o\s+(?:pag|transfer|deposit|reembols)\w*)\b",
+    re.I)
 
 #: "Pagar via Pix" sem chave escrita: a forma de pagar é Pix, pela chave do
 #: cadastro, mesmo com o título lançado como boleto.
 _PAGAR_VIA_PIX = re.compile(
-    r"\b(?:pagar|pague|pagamento|pagto|pgto|paga)\s+(?:via|por|pelo|no|em|com)\s+pix\b",
-    re.I)
+    r"\b(?:pagar|pague)\s+(?:via|por|pelo|no|em|com)\s+pix\b", re.I)
 
 #: Pagar só PARTE a alguém ("PAGAR 8.000,00 PARA X / A DIFERENÇA AO Y"): a
 #: chave não leva o título inteiro.
-_SO_UMA_PARTE = re.compile(r"\b(?:diferen[cç]a|restante|saldo|parte|metade|parcela)\b",
-                           re.I)
-_VALOR_ESCRITO = re.compile(r"(?:R\$\s*)?(?<![\d.,])\d{1,3}(?:\.\d{3})*,\d{2}(?![\d,])")
+_SO_UMA_PARTE = re.compile(
+    r"(?:\b(?:diferen[cç]a|restante|resto|saldo|parte|metade|parcela)\b|%)", re.I)
+#: Valor escrito, com ou sem centavos: "8.000,00", "R$ 8.000", "8000 reais".
+_VALOR_ESCRITO = re.compile(
+    r"R\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{2})?|\d+(?:,\d{2})?)"
+    r"|(?<![\d.,])(\d{1,3}(?:\.\d{3})*,\d{2})(?![\d,])"
+    r"|(?<![\d.,])(\d{1,3}(?:\.\d{3})*|\d+)\s*reais\b", re.I)
+#: Telefone só vale declarado: onze dígitos crus com DV de CPF errado parecem
+#: celular, e o QR sairia para o telefone de outra pessoa.
+_TELEFONE_DECLARADO = re.compile(r"\b(?:cel\w*|telefone|fone|whats\w*|zap)\b|\+55|\(\d{2}\)",
+                                 re.I)
 
 
 def _valores_escritos(texto: str) -> list[Decimal]:
-    return [Decimal(v.replace("R$", "").strip().replace(".", "").replace(",", "."))
-            for v in _VALOR_ESCRITO.findall(texto or "")]
+    saida = []
+    for grupos in _VALOR_ESCRITO.findall(texto or ""):
+        v = next(g for g in grupos if g)
+        saida.append(Decimal(v.replace(".", "").replace(",", ".")))
+    return saida
 
 
 def ordem_da_observacao(comentario, valor) -> str:
@@ -1223,21 +1246,28 @@ def ordem_da_observacao(comentario, valor) -> str:
     pagar: o título era de uma concessionária, lançado como boleto, e a
     observação dizia "Reembolso Pix <cpf> - <pessoa>". O app só usava a chave
     da observação em título com NF/OC, e a linha caiu em "sem forma de pagar".
-    A observação manda: havendo palavra de pagar/reembolsar e UMA chave de
-    tipo conhecido (`chave_unica_da_observacao`, CPF/CNPJ com DV fechando),
-    a chave é a forma de pagar, por cima do boleto e do cadastro.
+    A observação manda: havendo verbo de pagar/reembolsar e UMA chave de tipo
+    conhecido (`chave_unica_da_observacao`, CPF/CNPJ com DV fechando) logo
+    depois de "PIX"/"CHAVE"/do verbo, a chave é a forma de pagar, por cima do
+    boleto e do cadastro.
 
-    Falha fechada em dois casos, que continuam como antes (à mão): valor
-    escrito diferente do da linha, ou "diferença/restante/parte" — a ordem é
-    de pagar só parte a essa pessoa, e a chave levaria o título inteiro."""
+    Falha fechada (a linha continua como antes, à mão): pagamento já feito ou
+    negado ("pago", "efetuado", "não pagar"); valor escrito diferente do da
+    linha; "diferença/resto/parte/%" — a ordem é de pagar só parte a essa
+    pessoa, e a chave levaria o título inteiro; telefone sem ser declarado."""
     t = str(comentario or "")
-    if not t.strip() or not _ORDEM_DE_PAGAR.search(t):
+    if not t.strip() or not _ORDEM_DE_PAGAR.search(t) or _JA_FEITO_OU_NEGADO.search(t):
         return ""
     chave = chave_unica_da_observacao(t)
     if not chave:
         return ""
+    i = t.find(chave)
+    if i < 0 or not _ANTES_DA_CHAVE.search(t[:i]):
+        return ""
     tipo = regras.tipo_de_chave_pix(chave)
     if tipo in (regras.CHAVE_CPF, regras.CHAVE_CNPJ) and not regras.documento_valido(chave):
+        return ""
+    if tipo == regras.CHAVE_TELEFONE and not _TELEFONE_DECLARADO.search(t):
         return ""
     if _SO_UMA_PARTE.search(t):
         return ""
@@ -1252,9 +1282,12 @@ def ordem_da_observacao(comentario, valor) -> str:
 
 def observacao_manda_pix_do_cadastro(comentario) -> bool:
     """"Pagar via Pix" sem chave escrita (dono, 11/12/2026): Pix pela chave do
-    cadastro, mesmo com o título lançado como boleto."""
+    cadastro, mesmo com o título lançado como boleto. Nunca quando a frase
+    registra pagamento feito ou nega ("pagamento via pix efetuado", "NÃO
+    pagar via pix")."""
     t = str(comentario or "")
-    return bool(_PAGAR_VIA_PIX.search(t)) and not chave_unica_da_observacao(t)
+    return (bool(_PAGAR_VIA_PIX.search(t)) and not _JA_FEITO_OU_NEGADO.search(t)
+            and not _SO_UMA_PARTE.search(t) and not chave_unica_da_observacao(t))
 
 
 def nome_da_ordem(comentario, chave: str) -> str:
@@ -2552,7 +2585,8 @@ def montar_registros(lancamentos, anexos: dict, overviews: dict, textos: dict,
             ordem_obs = ordem_da_observacao(coment, valor)
             if ordem_obs:
                 nome_ordem = nome_da_ordem(coment, ordem_obs)
-            elif observacao_manda_pix_do_cadastro(coment):
+            elif (observacao_manda_pix_do_cadastro(coment)
+                  and socio is None and not autorizado_por):
                 cand = extrair_chave_pix(pago_para) if pago_para else ""
                 via_pix_obs = parece_chave_pix(cand)
 
@@ -2630,6 +2664,10 @@ def montar_registros(lancamentos, anexos: dict, overviews: dict, textos: dict,
             elif pessoa.impedimento:
                 avisos.append(pessoa.impedimento)
         elif ordem_obs:
+            # A observação ganha do sócio e da autorização: a linha deixa de
+            # ser "reembolso de sócio" ou "paga pela autorização" (revisão de
+            # dinheiro, 11/12/2026), senão o status e o nível mentiriam.
+            socio, autorizado_por = None, ""
             if tipo != "Pix" and files:
                 avisos.append("O título veio como BOLETO, mas a observação manda "
                               "pagar por Pix: NÃO pagar o boleto")
@@ -2643,6 +2681,9 @@ def montar_registros(lancamentos, anexos: dict, overviews: dict, textos: dict,
                 avisos.append("O título veio como BOLETO, mas a observação manda "
                               "pagar por Pix: NÃO pagar o boleto")
             tipo, dados, tem_documento, onde = "Pix", extrair_chave_pix(pago_para), True, None
+            # À mão, como toda forma de pagar tirada da observação: fora da
+            # remessa e com o Copiar travado (revisão de dinheiro, 11/12/2026).
+            chave_da_observacao = True
             obs = "A observação manda pagar por Pix — chave do cadastro"
         elif socio is not None:
             tipo, dados, tem_documento, onde = "Pix", chave_socio, True, None
