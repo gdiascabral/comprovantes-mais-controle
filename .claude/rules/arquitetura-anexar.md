@@ -33,6 +33,17 @@ paths:
   nenhum servir, o diagnostico.log grava quais campos vieram — só os NOMES,
   sem valores — para acertar a lista sem chutar de novo.
   Também baixa anexos (fetch → base64) para a Conferência.
+  **`baixar_anexo` tem prazo** (15/12/2026, `PRAZO_ANEXO_MS` = 60 s, por
+  `AbortController` no JS): sem ele, um servidor que aceita a conexão e não
+  responde prendeu o "Pagamentos do dia" PF mais de meia hora em "Baixando e
+  lendo 67 anexo(s)", sem erro nem log — e o Parar só é olhado entre anexos.
+  Prazo estourado (`ERRO_PRAZO`) não tenta de novo com cabeçalhos; volta None,
+  que os leitores já tratam como "anexo não lido". `estourou_prazo()` diz se
+  o último download parou no prazo: a leitura dos anexos do dia (as duas
+  cópias, `leitura_do_dia.baixar_textos` e `PagamentosDiaFrame._baixar_textos`)
+  desiste dos que faltam depois de `PRAZOS_PARA_DESISTIR` (3) prazos SEGUIDOS
+  — com o servidor calado em todos, 67 anexos dariam ~1 h. Os que sobram viram
+  "anexo não lido" e o Registro diz para rodar de novo mais tarde.
   **`_fetch_json` repete UMA vez o GET cortado pela navegação** (10/11/2026:
   "TypeError: Failed to fetch" no Buscar dos Pagamentos do dia, com o login
   principal recarregando a página): só para `CORRIDA_DE_NAVEGACAO` ("Failed to

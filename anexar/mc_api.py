@@ -99,15 +99,34 @@ def dia_do_last_modified(valor):
 CORRIDA_DE_NAVEGACAO = ("Failed to fetch", "Execution context was destroyed")
 ESPERA_CORRIDA_MS = 2000
 
-_JS_FETCH_B64 = """async ({ url, headers }) => {
-  const r = await fetch(url, { headers });
-  if (!r.ok) return { __erro: r.status };
-  const b = await r.arrayBuffer();
-  let s = '';
-  const u = new Uint8Array(b);
-  for (let i = 0; i < u.length; i += 32768)
-    s += String.fromCharCode.apply(null, u.subarray(i, i + 32768));
-  return { b64: btoa(s) };
+#: Quanto um anexo pode levar para chegar inteiro. Sem prazo, um servidor que
+#: aceita a conexão e não responde prendia a leitura para sempre: em
+#: 15/12/2026 o "Pagamentos do dia" (PF) ficou mais de meia hora parado em
+#: "Baixando e lendo 67 anexo(s)", sem erro e sem log — e o Parar só é olhado
+#: entre um anexo e outro. Anexo de verdade (PDF, foto) chega em segundos.
+PRAZO_ANEXO_MS = 60_000
+#: O `__erro` que o JS devolve quando o prazo estoura.
+ERRO_PRAZO = "prazo"
+
+_JS_FETCH_B64 = """async ({ url, headers, prazoMs }) => {
+  // O prazo cobre a resposta E o corpo: o sinal aborta os dois.
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), prazoMs);
+  try {
+    const r = await fetch(url, { headers, signal: ctl.signal });
+    if (!r.ok) return { __erro: r.status };
+    const b = await r.arrayBuffer();
+    let s = '';
+    const u = new Uint8Array(b);
+    for (let i = 0; i < u.length; i += 32768)
+      s += String.fromCharCode.apply(null, u.subarray(i, i + 32768));
+    return { b64: btoa(s) };
+  } catch (e) {
+    if (ctl.signal.aborted) return { __erro: 'prazo' };
+    throw e;
+  } finally {
+    clearTimeout(t);
+  }
 }"""
 
 _JS_FETCH_LOTE = """async ({ urls, headers }) => {
@@ -1169,13 +1188,20 @@ class MCApi:
         """Baixa um anexo de dentro da página logada. Tenta primeiro SEM
         cabeçalhos (URLs pré-assinadas de armazenamento externo — S3 etc. —
         quebram se receberem o Authorization do ERP) e, se falhar, tenta COM
-        os cabeçalhos de autenticação (arquivos servidos pelo próprio ERP)."""
+        os cabeçalhos de autenticação (arquivos servidos pelo próprio ERP).
+
+        Cada tentativa tem `PRAZO_ANEXO_MS`. Prazo estourado não tenta de
+        novo com cabeçalhos: o servidor não respondeu, e repetir só dobraria a
+        espera em cada anexo travado. Volta None — quem lê trata como anexo
+        não lido, e a linha sai com o aviso."""
         _, headers = self._req_anexos
         motivos = []
+        self._prazo_no_ultimo = False
         for h in ({}, headers):
             rotulo = "sem cabeçalhos" if not h else "com cabeçalhos"
             try:
-                r = self.page.evaluate(_JS_FETCH_B64, {"url": url, "headers": h})
+                r = self.page.evaluate(_JS_FETCH_B64, {
+                    "url": url, "headers": h, "prazoMs": PRAZO_ANEXO_MS})
             except Exception as e:
                 motivos.append(f"{rotulo}: {e!r}")
                 r = None
@@ -1186,10 +1212,21 @@ class MCApi:
                     motivos.append(f"{rotulo}: base64 inválido ({e!r})")
                     continue
             elif isinstance(r, dict) and r.get("__erro"):
+                if r["__erro"] == ERRO_PRAZO:
+                    motivos.append(f"{rotulo}: sem resposta em "
+                                   f"{PRAZO_ANEXO_MS // 1000} s (prazo)")
+                    self._prazo_no_ultimo = True
+                    break
                 motivos.append(f"{rotulo}: {str(r['__erro'])[:120]}")
         _diag(f"baixar_anexo falhou em {_host_path_diag(url)} — "
               + " | ".join(motivos or ["resposta inesperada"]))
         return None
+
+    def estourou_prazo(self) -> bool:
+        """True se o ÚLTIMO `baixar_anexo` voltou None por prazo estourado.
+        Quem lê uma lista de anexos usa isso para desistir do resto quando o
+        servidor parou de responder (`leitura_do_dia.PRAZOS_PARA_DESISTIR`)."""
+        return getattr(self, "_prazo_no_ultimo", False)
 
 
 def _coletar_urls(item, out=None) -> list:

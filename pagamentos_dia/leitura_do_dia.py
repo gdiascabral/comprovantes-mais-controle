@@ -126,8 +126,25 @@ def anexos_a_ler(selecionados, anexos) -> list[tuple[str, bool, bool]]:
     return urls
 
 
+#: Prazos estourados SEGUIDOS (`MCApi.estourou_prazo`) para desistir dos
+#: anexos que faltam. Cada prazo custa `mc_api.PRAZO_ANEXO_MS` (60 s), e com o
+#: servidor calado em todos, 67 anexos dariam ~67 min — o Parar só é olhado
+#: entre um anexo e outro. Os que sobram viram "anexo não lido" (15/12/2026).
+PRAZOS_PARA_DESISTIR = 3
+
+
+def desistir_do_resto(alvos, a_partir, nao_lidos, log) -> None:
+    """Põe em `nao_lidos` as URLs de `alvos[a_partir:]` e avisa no log."""
+    resto = [url for url, _pdf, _ler in alvos[a_partir:]]
+    nao_lidos.update(resto)
+    log(f"  [!] O Mais Controle não respondeu a {PRAZOS_PARA_DESISTIR} anexos "
+        f"seguidos — desisti dos {len(resto)} que faltavam. Eles saem como "
+        "anexo não lido; rode de novo mais tarde.")
+
+
 def baixar_textos(baixar, alvos, *, log=print, progresso=lambda f, t: None,
-                  cancelar=lambda: False, ler_qr=qr_pix.ler,
+                  cancelar=lambda: False, estourou_prazo=lambda: False,
+                  ler_qr=qr_pix.ler,
                   texto_pdf=relatorio.texto_de_pdf,
                   ocr_pdf=ocr_boleto.texto_ocr_pdf,
                   ocr_imagem=ocr_boleto.texto_ocr_imagem, brutos_ia=None):
@@ -146,7 +163,7 @@ def baixar_textos(baixar, alvos, *, log=print, progresso=lambda f, t: None,
     `ia_do_dia.selecionar`.
     """
     textos, urls_ocr, nao_lidos, qrs = {}, set(), set(), {}
-    sem_texto, total = 0, len(alvos)
+    sem_texto, total, prazos = 0, len(alvos), 0
     if alvos:
         log(f"\nBaixando e lendo {total} anexo(s) para o cruzamento...")
     for i, (url, eh_pdf, ler_texto) in enumerate(alvos, 1):
@@ -158,9 +175,14 @@ def baixar_textos(baixar, alvos, *, log=print, progresso=lambda f, t: None,
         except Exception as e:                               # noqa: BLE001
             log(f"  [!] não consegui baixar um anexo: {e}")
             dados = None
+        prazos = prazos + 1 if (not dados and estourou_prazo()) else 0
         if not dados:
             nao_lidos.add(url)
             progresso(i, total)
+            if prazos >= PRAZOS_PARA_DESISTIR:
+                desistir_do_resto(alvos, i, nao_lidos, log)
+                progresso(total, total)
+                break
             continue
         codigos = ler_qr(dados, eh_pdf)
         if codigos:
@@ -409,7 +431,8 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
     brutos_ia = {} if ia is not None else None
     textos, urls_ocr, nao_lidos, qrs = baixar_textos(
         api.baixar_anexo, anexos_a_ler(a_pagar, leitura.anexos), log=log,
-        progresso=progresso, cancelar=cancelar, brutos_ia=brutos_ia, **leitores)
+        progresso=progresso, cancelar=cancelar, brutos_ia=brutos_ia,
+        estourou_prazo=getattr(api, "estourou_prazo", lambda: False), **leitores)
     crono.etapa("baixar e ler anexos")
     if cancelar():
         leitura.interrompida = True
