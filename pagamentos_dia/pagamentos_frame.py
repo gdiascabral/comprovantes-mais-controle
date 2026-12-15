@@ -3479,6 +3479,8 @@ class PagamentosDiaFrame(ttk.Frame):
         self._log(f"\nBaixando e lendo {len(alvos)} anexo(s) para o cruzamento...")
         textos, urls_ocr, sem_texto, nao_lidos = {}, set(), 0, set()
         qrs: dict[str, list[str]] = {}
+        estourou_prazo = getattr(api, "estourou_prazo", lambda: False)
+        prazos = 0
         for i, (url, eh_pdf, ler_texto) in enumerate(alvos, 1):
             if self._parar.is_set():
                 self._log("Interrompido a pedido — o cruzamento fica incompleto.")
@@ -3488,11 +3490,16 @@ class PagamentosDiaFrame(ttk.Frame):
             except Exception as e:                           # noqa: BLE001
                 self._log(f"  [!] não consegui baixar um anexo: {e}")
                 dados = None
+            prazos = prazos + 1 if (not dados and estourou_prazo()) else 0
             if not dados:
                 # Não é "sem texto": o documento nem chegou. Fica fora dos
                 # textos e da contagem do OCR, e vira o aviso da janela.
                 nao_lidos.add(url)
                 self.q.put(("progresso", (i, len(alvos))))
+                if prazos >= leitura_do_dia.PRAZOS_PARA_DESISTIR:
+                    leitura_do_dia.desistir_do_resto(alvos, i, nao_lidos, self._log)
+                    self.q.put(("progresso", (len(alvos), len(alvos))))
+                    break
                 continue
             codigos = qr_pix.ler(dados, eh_pdf)
             if codigos:
