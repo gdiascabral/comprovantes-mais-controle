@@ -30,7 +30,8 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
-from . import boletos_somados, confirmacao, ia_do_dia, ocr_boleto, parcelas, qr_pix, relatorio
+from . import (boletos_somados, confirmacao, html_pf, ia_do_dia, ocr_boleto, parcelas, qr_pix,
+               relatorio)
 
 
 @dataclass
@@ -59,6 +60,10 @@ class LeituraDosPagamentos:
     #: "HH:MM" quando a tela CONTINUOU de uma busca que caiu nos saldos (a
     #: lista é dessa hora, não de agora); vazio na leitura normal.
     lida_as: str = ""
+    #: Aba PF: contas PESSOA FISICA / MOURA DANTAS com título a pagar no
+    #: período que NÃO estão na lista de contas do ERP (`contas_conhecidas`)
+    #: e entraram mesmo assim (dono, 17/12/2026). O HTML marca as linhas delas.
+    contas_fora_da_lista: list = field(default_factory=list)
 
 
 class _Cronometro:
@@ -353,12 +358,22 @@ def alterados_durante_a_leitura(antes, depois) -> tuple[list, set, list, list]:
     return atuais, alterados, sairam, entraram
 
 
+def contas_fora_da_lista(lancamentos, conhecidas) -> list[str]:
+    """As contas da aba PF (PESSOA FISICA / MOURA DANTAS) com lançamento A
+    PAGAR que não estão em `conhecidas`, sem repetir, em ordem alfabética."""
+    sabidas = {relatorio.chave(c) for c in conhecidas or ()}
+    a_pagar, _pagos = relatorio.separar_pagos(list(lancamentos or ()))
+    return html_pf.contas_da_aba(
+        n for n in (relatorio.nome_da_conta(i) for i in a_pagar)
+        if relatorio.chave(n) not in sabidas)
+
+
 def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
                    cadastro_reembolso=None, regras_fornecedor=None, destacar=(),
                    conta_entra=relatorio.conta_entra, log=print,
                    progresso=lambda f, t: None, cancelar=lambda: False,
                    contas_escolhidas=None, relogio=time.monotonic, ia=None,
-                   **leitores) -> LeituraDosPagamentos:
+                   contas_conhecidas=None, **leitores) -> LeituraDosPagamentos:
     """Busca, lê os anexos e apura como a Remessa, de `ini` a `fim` (date).
 
     `api` é a `mc_api` da sessão do Chrome do app (`anx.garantir_sessao()`);
@@ -377,6 +392,13 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
     os da empresa inteira, pagos inclusive, e so depois se filtrava. Sem
     `contas_escolhidas` nada muda: a Remessa/Retorno e o HTML de pessoa fisica
     recebem `leitura.anexos`/`overviews` e leem os das outras contas.
+
+    `contas_conhecidas` (aba PF) = TODAS as contas da aba que a lista de contas
+    do ERP trouxe, marcadas ou não. Título a pagar de conta PESSOA FISICA ou
+    MOURA DANTAS que não está nela entra junto com as escolhidas, com aviso
+    (`contas_fora_da_lista`): a lista de contas do ERP esconde a conta em que
+    o usuário do app está bloqueado, e a de contas a pagar não (17/12/2026:
+    duas Sanesc sumiram do HTML caladas). A desmarcada pelo dono continua fora.
     """
     leitura = LeituraDosPagamentos(periodo=(ini, fim))
     crono = _Cronometro(leitura.tempos, relogio)
@@ -391,6 +413,16 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
         raise RuntimeError("A tela de Pagamentos não carregou a lista no Chrome.")
     brutos = api.listar_a_pagar(f"{ini:%Y-%m-%d}", f"{fim:%Y-%m-%d}", log=log)
     leitura.lancamentos = relatorio.filtrar_periodo(brutos, ini, fim, log=log)
+    if escolhidas is not None and contas_conhecidas is not None:
+        leitura.contas_fora_da_lista = contas_fora_da_lista(
+            leitura.lancamentos, contas_conhecidas)
+        if leitura.contas_fora_da_lista:
+            escolhidas = escolhidas | {relatorio.chave(c) for c in leitura.contas_fora_da_lista}
+            for c in leitura.contas_fora_da_lista:
+                leitura.avisos.append(
+                    f"a conta «{c}» tem lançamento a pagar e está fora da lista de "
+                    "contas (o ERP não a mostra para este usuário — bloqueado nela?): "
+                    "os lançamentos dela entraram no HTML; confira")
     crono.etapa("lista")
     if not leitura.lancamentos:
         leitura.resultado = relatorio.Resultado(contas={}, omitidos=[])
@@ -491,6 +523,15 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
                  if i.get("tradePayableId")
                  and (str(i.get("tradePayableId")) not in pedidos
                       or str(i.get("id")) not in com_detalhe)}
+    # Conta fora da lista (revisão de dinheiro, 17/12/2026): o ERP pode
+    # recusar o detalhe de título de conta em que o usuário está bloqueado, e
+    # `listar_overviews` descarta a falha calado — sem o detalhe some a
+    # observação "PAGAR PARA". Pedido e não voltou = título NÃO LIDO.
+    fora = {relatorio.chave(c) for c in leitura.contas_fora_da_lista}
+    sem_pedir |= {str(i.get("tradePayableId")) for i in a_pagar
+                  if fora and i.get("tradePayableId")
+                  and relatorio.chave(relatorio.nome_da_conta(i)) in fora
+                  and str(i.get("id")) not in (leitura.overviews or {})}
     if alterados:
         leitura.avisos.append(
             f"{len(alterados)} lançamento(s) alterado(s) no ERP durante a leitura — "

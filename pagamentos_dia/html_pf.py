@@ -601,6 +601,14 @@ def pagina(itens_, fora, reembolsos, contas_pagadoras, ini: date, fim: date,
             .replace("__ARQUIVO__", json.dumps(nome_arquivo)))
 
 
+#: A conta do lançamento não veio na lista de contas do ERP (o usuário do app
+#: pode estar bloqueado nela) e entrou sem ser marcada (dono, 17/12/2026).
+ALERTA_FORA_DA_LISTA = ("CONTA FORA DA LISTA: a conta deste lançamento não aparece na "
+                        "lista de contas do ERP para este usuário (bloqueado nela?) — "
+                        "confira de que conta pagar e se o título não foi relançado em "
+                        "outra conta; dê a baixa desta linha à mão no ERP, na conta certa")
+
+
 def nome_do_arquivo(ini: date, fim: date) -> str:
     return f"pagamentos_pf_{ini.isoformat()}_a_{fim.isoformat()}.html"
 
@@ -616,11 +624,14 @@ class Gerado:
 
 def gravar(resultado, lancamentos, pasta: Path, ini: date, fim: date, *, regras_pf: RegrasPF,
            pessoas=(), reembolso_ligado=True, contas_pagadoras=(), contas_lidas=(),
-           hoje: date | None = None) -> Gerado:
+           hoje: date | None = None, contas_fora_da_lista=()) -> Gerado:
     """Separa, desenha e grava `pagamentos_pf_<ini>_a_<fim>.html` em `pasta`.
 
     Os reembolsos dos `pessoas` vão SEMPRE no HTML, marcados; `reembolso_ligado`
-    só diz se a página abre com eles na lista (o botão do topo troca)."""
+    só diz se a página abre com eles na lista (o botão do topo troca).
+    `contas_fora_da_lista` (`LeituraDosPagamentos.contas_fora_da_lista`): as
+    linhas delas levam o alerta `ALERTA_FORA_DA_LISTA` e a conta aparece em
+    "Contas lidas" com "(fora da lista)" — entrou sem o dono marcar."""
     sep = separar(resultado, regras_pf, pessoas, reembolso_ligado=False)
     titulos = {str(i.get("id")): str(i.get("tradePayableId") or "") for i in lancamentos or ()}
     originais = {str(i.get("id")): str(i.get("paidToBankAccount") or "")
@@ -631,6 +642,12 @@ def gravar(resultado, lancamentos, pasta: Path, ini: date, fim: date, *, regras_
     todos = lista + recolhidos
     for it in todos:
         it.alertas = [a for a in it.alertas if not a.startswith("MESMO CÓDIGO")]
+    fora_da_lista = {_chave(c) for c in contas_fora_da_lista or ()}
+    for it in todos:
+        if _chave(it.conta) in fora_da_lista:
+            it.alertas.append(ALERTA_FORA_DA_LISTA)
+    contas_lidas = list(contas_lidas) + [f"{c} (fora da lista)"
+                                         for c in contas_fora_da_lista or ()]
     _acusar_repetidos(todos)
     lista.sort(key=_ordem)
     recolhidos.sort(key=_ordem)
