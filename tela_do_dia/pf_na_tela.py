@@ -297,6 +297,9 @@ class AbaPF:
             cfg = load_config(base / "config.yaml")
             api = tela.anx.garantir_sessao(log)
             tela.q.put(("status", "PF: lendo as contas do ERP..."))
+            # As contas que o app já conhecia, ANTES de o cache ser regravado:
+            # a que sumiu da lista é desativada e continua fora (17/12/2026).
+            ja_vistas = [c["nome"] for c in ler_cache(base)["contas"]]
             # A lista de contas que falha não impede o HTML quando já há uma
             # guardada (19/11/2026); na primeira vez (todas), a falha sobe.
             contas, guardadas = dc.contas_ou_as_guardadas(
@@ -327,6 +330,9 @@ class AbaPF:
                 destacar=regras_pag.carregar_confirmar(), log=log,
                 progresso=lambda f, t: tela.q.put(("status", f"PF: lendo... {f}/{t}")),
                 cancelar=tela._parar.is_set, contas_escolhidas=escolhidas,
+                # Conta da aba que a lista não traz (usuário bloqueado nela)
+                # entra com aviso, em vez de sumir calada (17/12/2026).
+                contas_conhecidas=da_aba + ja_vistas,
                 ia=ia_do_dia.da_maquina(log=log))
             if leitura.interrompida:
                 log("\nPF: leitura interrompida — nenhum HTML gerado.")
@@ -342,7 +348,8 @@ class AbaPF:
                 leitura.resultado, leitura.lancamentos, pasta, periodo.inicio, periodo.fim,
                 regras_pf=html_pf.carregar_regras(base), pessoas=self.pessoas,
                 reembolso_ligado=reembolso_ligado, contas_pagadoras=contas,
-                contas_lidas=escolhidas)
+                contas_lidas=escolhidas,
+                contas_fora_da_lista=leitura.contas_fora_da_lista)
             log(f"\nPF: {gerado.entram} pagamento(s), R$ {gerado.total:,.2f}".replace(",", "X")
                 .replace(".", ",").replace("X", ".")
                 + f" · {gerado.fora} fora · {gerado.reembolsos} reembolso(s) dos sócios "

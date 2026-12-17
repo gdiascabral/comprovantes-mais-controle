@@ -85,6 +85,22 @@ barra de andamento (a doca) são os mesmos, e o Parar também (`_parar`).
   `contas_escolhidas` — que entram mesmo sendo "APENAS LANÇAMENTO" (o
   `CONTAS_IGNORAR` das PJ não vale aqui; `montar_registros(contas_escolhidas=)`).
   Sem anexo, R$ 1,00, `so_com_reembolso`, boleto em imagem: tudo igual às PJ.
+  **Conta fora da lista entra, com alerta** (dono, 17/12/2026): a lista de
+  contas do ERP esconde a conta em que o usuário do app está em "usuários
+  bloqueados", e a de contas a pagar mostra os títulos dela — duas Sanesc de
+  uma conta Moura Dantas assim sumiram do HTML sem aviso. A tela passa
+  `contas_conhecidas` (todas as contas da aba, marcadas ou não); título A
+  PAGAR de conta PESSOA FISICA / MOURA DANTAS fora delas entra
+  (`leitura_do_dia.contas_fora_da_lista`), com aviso no Registro e o alerta
+  `html_pf.ALERTA_FORA_DA_LISTA` na linha (vira "Olhe"); a conta aparece em
+  "Contas lidas" com "(fora da lista)". A desmarcada pelo dono continua fora,
+  e a que o app já conhecia (`contas_pf.json` lido ANTES de ser regravado) e
+  sumiu da lista também: é desativada. Revisão de dinheiro do mesmo dia: o
+  título da conta fora cujo detalhe não voltou (o ERP pode recusar o
+  `/overview` de conta bloqueada, e `listar_overviews` descarta calado) é NÃO
+  LIDO — sem o detalhe some o "PAGAR PARA"; o alerta manda dar a baixa à mão
+  (a conta não está no seletor do «Já paguei»).
+  Testes: `tests/test_pf_conta_fora_da_lista.py`.
 - **Saem direto** (`regras_pf.json` ao lado do exe — nomes de gente e de obra,
   fora do repositório): pedaço do centro de custo (`cc_fora`) ou de quem recebe
   (`favorecidos_fora`); e todo cartão ou link. Vão para "Não entraram" com o
