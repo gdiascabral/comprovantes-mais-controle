@@ -596,6 +596,50 @@ def _obs_pix_do_qr(do_qr: PixDoQr, valor, prefeitura: bool = False) -> str:
     return frase
 
 
+#: Texto de comprovante numa FOTO (o print do banco no WhatsApp): a régua
+#: forte e mais o "comprovante de Pix" e a "transferência realizada". Não é o
+#: `PROVA_DE_PAGAMENTO` amplo: "valor pago"/"data do pagamento" estão no
+#: histórico de toda fatura de concessionária, e recusariam a própria conta.
+_COMPROVANTE_NA_FOTO = re.compile(
+    r"comprovante\s+d[eo]\s+(?:pagamento|transa|transf|pix)|"
+    r"pix\s+(?:enviado|realizado|efetuado)|transfer[êe]ncia\s+(?:realizada|efetuada)|"
+    r"pagamento\s+(?:efetuado|realizado)\s+com\s+sucesso", re.I)
+
+
+def _e_comprovante(f: dict, textos: dict) -> bool:
+    if re.search(r"comprovante", _rotulo(f), re.I):
+        return True
+    texto = textos.get(f.get("downloadUrl") or "") or ""
+    return bool(_COMPROVANTE_FORTE.search(texto) or _COMPROVANTE_NA_FOTO.search(texto))
+
+
+def foto_do_boleto(files, textos: dict | None = None) -> dict | None:
+    """A FOTO por onde se paga à mão um boleto que não veio em PDF.
+
+    Só imagem: a nota ou o orçamento em PDF não ganham este caminho. Nunca a
+    que se anuncia contrato, medição, "pagar para" ou autorização. E falha
+    FECHADA (revisão de dinheiro, 18/12/2026): havendo QUALQUER comprovante no
+    título — pelo nome ou pelo texto de quem pagou —, nenhuma foto vale: o
+    boleto mandado junto do comprovante no WhatsApp é de conta JÁ PAGA sem a
+    baixa, e mandar pagar por ela é pagar em dobro. `None` quando não sobra
+    nenhuma."""
+    textos = textos or {}
+    files = list(files or ())
+    if any(_e_comprovante(f, textos) for f in files):
+        return None
+    for f in files:
+        if (_e_imagem(f) and not _NAO_VARRER.search(_rotulo(f))
+                and not eh_autorizacao(f, textos)):
+            return f
+    return None
+
+
+def _obs_boleto_em_foto(f: dict) -> str:
+    nome = (f.get("filename") or "").strip() or "sem nome"
+    return (f"Boleto só em foto — abrir o anexo '{nome}' e pagar pela linha "
+            "ou pelo QR Code dele, conferindo valor e vencimento")
+
+
 def _obs_pagar_pelo_anexo(f: dict) -> str:
     nome = (f.get("filename") or "").strip() or "sem nome"
     if _QR_OU_PIX.search(_rotulo(f)) or _e_imagem(f):
@@ -2848,6 +2892,15 @@ def montar_registros(lancamentos, anexos: dict, overviews: dict, textos: dict,
                     tipo, dados = "Pix", chave_unica_da_observacao(coment)
                     obs = "Sem boleto anexado — pagar pela chave Pix da observação"
                     chave_da_observacao = True
+                elif (foto := foto_do_boleto(files, textos)) is not None:
+                    # Boleto que só veio em FOTO (a fatura em papel
+                    # fotografada, dono, 18/12/2026): ia para NÃO ENTRARAM
+                    # como "sem forma de pagar" todo dia, desde o vencimento.
+                    # A linha da foto não se confia (OCR), então não vira
+                    # dado de pagamento: a linha fica "ATENÇÃO — sem dados de
+                    # pgto", sem Copiar, e a Obs diz em qual anexo pagar.
+                    tem_documento = True
+                    obs = _obs_boleto_em_foto(foto)
                 else:
                     obs = "Nenhum anexo de boleto — conferir no ERP"
                     # A MESMA régua do aviso "Cadastro tem Pix (…)" logo

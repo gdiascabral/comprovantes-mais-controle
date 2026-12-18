@@ -34,7 +34,24 @@ paths:
   não são óbvias: (a) linha **JÁ PAGA escapa das regras de omissão** — ali
   "sem forma de pagar" é o normal, não defeito; (b) "sem forma de pagar" só
   vale quando NÃO HÁ documento anexado: boleto que virou foto e o OCR não
-  fechou continua na planilha, porque alguém abre o anexo e digita; (c) sem
+  fechou continua na planilha, porque alguém abre o anexo e digita. **Isso
+  só valia para a foto cujo NOME diz boleto/fatura** (`escolher_pdf_do_boleto`
+  devolve o "explícito" mesmo sem ser PDF): a foto de celular de nome neutro
+  ("IMG-…-WA0001") caía em "sem forma de pagar" todo dia (dono, 18/12/2026:
+  duas contas de concessionária fotografadas em papel). Desde então
+  `foto_do_boleto` é o plano B do ramo Boleto, como o `anexo_para_pagar_a_mao`
+  é do Pix: imagem que não se anuncia contrato/medição/"pagar para"/
+  autorização → "ATENÇÃO — sem dados de pgto", Obs "Boleto só em foto —
+  abrir o anexo…", sem Copiar e recusada na remessa. Só foto: PDF ou
+  planilha soltos continuam fora. **Falha fechada** (revisão de dinheiro do
+  mesmo dia): QUALQUER comprovante no título — nome, `_COMPROVANTE_FORTE` ou
+  `_COMPROVANTE_NA_FOTO` ("comprovante de Pix/transferência", "transferência
+  realizada") no texto — derruba o plano B, porque boleto mandado junto do
+  comprovante é conta paga sem baixa. O `PROVA_DE_PAGAMENTO` amplo NÃO é
+  usado aqui: "valor pago"/"data do pagamento" estão no histórico de toda
+  fatura. Em aberto (já existia): foto + chave Pix no cadastro + NF/OC sai
+  Pix APTO, e a foto pode ser o boleto. Testes:
+  `tests/test_boleto_em_foto.py`; (c) sem
   boleto anexado a regra "boleto ganha de Pix" não tem premissa — não existe
   boleto para ganhar —, então havendo NF ou OC a linha vira Pix com a chave
   do cadastro, e o aviso "pagar o boleto" só é montado DEPOIS de resolver a
