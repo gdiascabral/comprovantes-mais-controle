@@ -661,12 +661,12 @@ jobs:
       - name: Publicar a mesma Release no repositório de artefatos (como prévia)
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
         with:
-          repository: gdiascabral/comprovantes-releases
+          repository: DEVMoraisEng/comprovantes-releases
           token: ${{ secrets.TOKEN_ARTEFATOS }}
           tag_name: v2.0.${{ github.run_number }}
           name: Executável v2.0.${{ github.run_number }}
           # Prévia AQUI TAMBÉM, e este é o que importa: é neste repositório que
-          # o app procura (a constante `REPO` do atualizador.py). Fechar o
+          # o app procura (a lista `REPOS` do atualizador.py). Fechar o
           # portão só no repositório de código deixaria a release entrando
           # sozinha justamente onde os usuários olham — e o `liberar.yml`, por
           # isso mesmo, libera os DOIS.
