@@ -88,6 +88,33 @@ def contas_do_erp(contas_erp) -> list[dict]:
     return [c for c in saida if c["nome"]]
 
 
+def adotar_bloqueadas(contas, anteriores=(), novas=()) -> list[dict]:
+    """A lista de contas da aba com as contas BLOQUEADAS que o app já conhece.
+
+    A lista de contas do ERP esconde a conta em que o usuário do app está em
+    "usuários bloqueados" (uma conta Moura Dantas, 18/12/2026), mas a de
+    contas a pagar traz os títulos dela. O dono pediu que ela fique na lista
+    "junto com as outras": a conta da aba que entrou "fora da lista" numa
+    leitura (`novas`, de `LeituraDosPagamentos.contas_fora_da_lista`) é
+    guardada com `bloqueada: True`, e cada lista nova do ERP a mantém
+    (`anteriores` = o cache). Só conta da aba (PESSOA FISICA / MOURA DANTAS):
+    as particulares dos sócios, bloqueadas também, nunca aparecem aqui. Se a
+    conta voltar a vir na lista do ERP, vale a do ERP."""
+    saida = [dict(c) for c in contas or ()]
+    vistos = {util.norm_espaco(c.get("nome") or "") for c in saida}
+    candidatas = [c for c in anteriores or () if isinstance(c, dict) and c.get("bloqueada")]
+    candidatas += [{"id": "", "nome": str(n).strip(), "saldo": None, "bloqueada": True}
+                   for n in novas or ()]
+    for c in candidatas:
+        nome = (c.get("nome") or "").strip()
+        chave = util.norm_espaco(nome)
+        if nome and chave not in vistos and html_pf.contas_da_aba([nome]):
+            vistos.add(chave)
+            saida.append({"id": c.get("id") or "", "nome": nome, "saldo": None,
+                          "bloqueada": True})
+    return saida
+
+
 class AbaPF:
     def __init__(self, area, tela):
         self.tela = tela
@@ -208,6 +235,7 @@ class AbaPF:
         contas = contas_do_erp(contas_erp)
         if not contas:
             return
+        contas = adotar_bloqueadas(contas, self._cache["contas"])
         nomes = html_pf.contas_da_aba(c["nome"] for c in contas)
         if self.vars:
             conhecidas, marcadas = list(self.vars), self._escolhidas()
@@ -306,6 +334,7 @@ class AbaPF:
                 lambda: contas_do_erp(erp_do_dia.ler_e_guardar(cfg, api, log=log)),
                 ler_cache(base)["contas"] if escolhidas is not None else [],
                 erros=(ErpError,), log=log)
+            contas = adotar_bloqueadas(contas, ler_cache(base)["contas"])
             da_aba = html_pf.contas_da_aba(c["nome"] for c in contas)
             if escolhidas is None:
                 escolhidas = da_aba
@@ -333,6 +362,7 @@ class AbaPF:
                 # Conta da aba que a lista não traz (usuário bloqueado nela)
                 # entra com aviso, em vez de sumir calada (17/12/2026).
                 contas_conhecidas=da_aba + ja_vistas,
+                contas_bloqueadas=[c["nome"] for c in contas if c.get("bloqueada")],
                 ia=ia_do_dia.da_maquina(log=log))
             if leitura.interrompida:
                 log("\nPF: leitura interrompida — nenhum HTML gerado.")
@@ -340,6 +370,15 @@ class AbaPF:
                 return
             for aviso in leitura.avisos:
                 log(f"  ! {aviso}")
+            if leitura.contas_fora_da_lista:
+                # Entrou fora da lista: passa a morar na lista, marcada, e a
+                # próxima leitura a lê como as outras (dono, 18/12/2026).
+                # As marcas são somadas na thread da interface, às de AGORA:
+                # o dono pode ter mexido nelas durante a leitura.
+                contas = adotar_bloqueadas(contas, novas=leitura.contas_fora_da_lista)
+                self.q.put(("adotar", list(leitura.contas_fora_da_lista)))
+                for n in leitura.contas_fora_da_lista:
+                    log(f"  PF: a conta «{n}» entrou na lista de contas desta aba, marcada.")
             tempos = leitura_do_dia.resumo_dos_tempos(leitura.tempos)
             if tempos:
                 log(f"  Tempo da leitura: {tempos}")
@@ -347,9 +386,12 @@ class AbaPF:
             gerado = html_pf.gravar(
                 leitura.resultado, leitura.lancamentos, pasta, periodo.inicio, periodo.fim,
                 regras_pf=html_pf.carregar_regras(base), pessoas=self.pessoas,
-                reembolso_ligado=reembolso_ligado, contas_pagadoras=contas,
+                reembolso_ligado=reembolso_ligado,
+                # Conta bloqueada sem id não serve de conta do "já paguei".
+                contas_pagadoras=[c for c in contas if c.get("id")],
                 contas_lidas=escolhidas,
-                contas_fora_da_lista=leitura.contas_fora_da_lista)
+                contas_fora_da_lista=leitura.contas_fora_da_lista,
+                contas_bloqueadas=[c["nome"] for c in contas if c.get("bloqueada")])
             log(f"\nPF: {gerado.entram} pagamento(s), R$ {gerado.total:,.2f}".replace(",", "X")
                 .replace(".", ",").replace("X", ".")
                 + f" · {gerado.fora} fora · {gerado.reembolsos} reembolso(s) dos sócios "
@@ -554,6 +596,16 @@ class AbaPF:
                 if tipo == "contas":
                     contas, escolhidas = valor
                     self._cache = {"contas": contas, "escolhidas": escolhidas}
+                    self.vars = {}
+                    self._mostrar_contas()
+                elif tipo == "adotar":
+                    base = util.pasta_base()
+                    marcadas = self._escolhidas() if self.vars else (
+                        self._cache["escolhidas"] or [])
+                    marcadas = marcadas + [n for n in valor if n not in marcadas]
+                    contas = adotar_bloqueadas(ler_cache(base)["contas"], novas=valor)
+                    gravar_cache(base, contas, marcadas)
+                    self._cache = {"contas": contas, "escolhidas": marcadas}
                     self.vars = {}
                     self._mostrar_contas()
                 elif tipo == "gerado":
