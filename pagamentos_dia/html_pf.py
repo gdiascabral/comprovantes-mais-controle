@@ -609,6 +609,13 @@ ALERTA_FORA_DA_LISTA = ("CONTA FORA DA LISTA: a conta deste lançamento não apa
                         "outra conta; dê a baixa desta linha à mão no ERP, na conta certa")
 
 
+#: Conta da aba que o ERP esconde deste usuário e que o dono pôs na lista
+#: (`pf_na_tela.adotar_bloqueadas`, 18/12/2026): entra como as outras, mas a
+#: baixa é à mão — a conta não está no seletor do «Já paguei».
+ALERTA_CONTA_BLOQUEADA = ("CONTA BLOQUEADA NO ERP: este usuário não vê esta conta na lista "
+                          "de contas — dê a baixa desta linha à mão no ERP, na conta certa")
+
+
 def nome_do_arquivo(ini: date, fim: date) -> str:
     return f"pagamentos_pf_{ini.isoformat()}_a_{fim.isoformat()}.html"
 
@@ -624,7 +631,8 @@ class Gerado:
 
 def gravar(resultado, lancamentos, pasta: Path, ini: date, fim: date, *, regras_pf: RegrasPF,
            pessoas=(), reembolso_ligado=True, contas_pagadoras=(), contas_lidas=(),
-           hoje: date | None = None, contas_fora_da_lista=()) -> Gerado:
+           hoje: date | None = None, contas_fora_da_lista=(),
+           contas_bloqueadas=()) -> Gerado:
     """Separa, desenha e grava `pagamentos_pf_<ini>_a_<fim>.html` em `pasta`.
 
     Os reembolsos dos `pessoas` vão SEMPRE no HTML, marcados; `reembolso_ligado`
@@ -646,6 +654,10 @@ def gravar(resultado, lancamentos, pasta: Path, ini: date, fim: date, *, regras_
     for it in todos:
         if _chave(it.conta) in fora_da_lista:
             it.alertas.append(ALERTA_FORA_DA_LISTA)
+    bloqueadas = {_chave(c) for c in contas_bloqueadas or ()} - fora_da_lista
+    for it in todos:
+        if _chave(it.conta) in bloqueadas:
+            it.alertas.append(ALERTA_CONTA_BLOQUEADA)
     contas_lidas = list(contas_lidas) + [f"{c} (fora da lista)"
                                          for c in contas_fora_da_lista or ()]
     _acusar_repetidos(todos)

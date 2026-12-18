@@ -97,3 +97,21 @@ def test_sem_o_detalhe_o_titulo_da_conta_fora_e_nao_lido():
     leitura = _ler(api, contas_escolhidas=[PF], contas_conhecidas=[PF, DESMARCADA])
     assert "T-L2" in leitura.entradas.titulos_nao_lidos
     assert "T-L1" not in leitura.entradas.titulos_nao_lidos
+
+
+# 18/12/2026: a conta bloqueada que o dono pôs na lista ("junto com as outras").
+
+def test_conta_bloqueada_adotada_entra_sem_o_alerta():
+    api = ApiFalsa(_dia(), anexos=_anexos())
+    leitura = _ler(api, contas_escolhidas=[PF, MD_FORA],
+                   contas_conhecidas=[PF, MD_FORA, DESMARCADA], contas_bloqueadas=[MD_FORA])
+    assert "L2" in _ids(leitura)
+    assert leitura.contas_fora_da_lista == []
+
+
+def test_sem_o_detalhe_o_titulo_da_conta_bloqueada_adotada_e_nao_lido():
+    api = ApiSemDetalheDaContaFora(_dia(), anexos=_anexos())
+    leitura = _ler(api, contas_escolhidas=[PF, MD_FORA],
+                   contas_conhecidas=[PF, MD_FORA, DESMARCADA], contas_bloqueadas=[MD_FORA])
+    assert "T-L2" in leitura.entradas.titulos_nao_lidos
+    assert "T-L1" not in leitura.entradas.titulos_nao_lidos

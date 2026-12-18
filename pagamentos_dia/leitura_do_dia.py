@@ -373,7 +373,7 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
                    conta_entra=relatorio.conta_entra, log=print,
                    progresso=lambda f, t: None, cancelar=lambda: False,
                    contas_escolhidas=None, relogio=time.monotonic, ia=None,
-                   contas_conhecidas=None, **leitores) -> LeituraDosPagamentos:
+                   contas_conhecidas=None, contas_bloqueadas=(), **leitores) -> LeituraDosPagamentos:
     """Busca, lê os anexos e apura como a Remessa, de `ini` a `fim` (date).
 
     `api` é a `mc_api` da sessão do Chrome do app (`anx.garantir_sessao()`);
@@ -399,6 +399,11 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
     (`contas_fora_da_lista`): a lista de contas do ERP esconde a conta em que
     o usuário do app está bloqueado, e a de contas a pagar não (17/12/2026:
     duas Sanesc sumiram do HTML caladas). A desmarcada pelo dono continua fora.
+
+    `contas_bloqueadas` (aba PF, 18/12/2026): contas da aba que o app guarda
+    na lista mesmo o ERP as escondendo (`pf_na_tela.adotar_bloqueadas`).
+    Entram como as escolhidas, sem o alerta, mas o título delas sem detalhe
+    (`/overview`) continua NÃO LIDO, como o da conta fora da lista.
     """
     leitura = LeituraDosPagamentos(periodo=(ini, fim))
     crono = _Cronometro(leitura.tempos, relogio)
@@ -527,7 +532,8 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
     # recusar o detalhe de título de conta em que o usuário está bloqueado, e
     # `listar_overviews` descarta a falha calado — sem o detalhe some a
     # observação "PAGAR PARA". Pedido e não voltou = título NÃO LIDO.
-    fora = {relatorio.chave(c) for c in leitura.contas_fora_da_lista}
+    fora = {relatorio.chave(c) for c in
+            list(leitura.contas_fora_da_lista) + list(contas_bloqueadas or ())}
     sem_pedir |= {str(i.get("tradePayableId")) for i in a_pagar
                   if fora and i.get("tradePayableId")
                   and relatorio.chave(relatorio.nome_da_conta(i)) in fora

@@ -100,7 +100,21 @@ barra de andamento (a doca) são os mesmos, e o Parar também (`_parar`).
   `/overview` de conta bloqueada, e `listar_overviews` descarta calado) é NÃO
   LIDO — sem o detalhe some o "PAGAR PARA"; o alerta manda dar a baixa à mão
   (a conta não está no seletor do «Já paguei»).
-  Testes: `tests/test_pf_conta_fora_da_lista.py`.
+  **E passa a morar na lista** (dono, 18/12/2026: "coloca a conta junto com
+  as outras"): a conta que entrou fora da lista é guardada no
+  `contas_pf.json` com `bloqueada: True`, marcada, e cada lista nova do ERP a
+  mantém (`pf_na_tela.adotar_bloqueadas`; só conta da aba — as particulares
+  dos sócios, também bloqueadas, nunca). Dali em diante entra como as outras,
+  sem o alerta; `ler_pagamentos(contas_bloqueadas=)` mantém o título dela sem
+  detalhe como NÃO LIDO. Sem id, não serve de conta do «Já paguei», e a
+  linha leva `html_pf.ALERTA_CONTA_BLOQUEADA` (baixa à mão, na conta certa —
+  revisão de dinheiro: sem ele o seletor vinha com a conta da baixa
+  anterior). As marcas somam a conta adotada às de AGORA, na thread da
+  interface (o dono pode mexer nelas durante a leitura). Se o ERP voltar a
+  mostrá-la, vale a do ERP; limite conhecido: se depois a esconder de novo,
+  ela já é "conhecida" e some como conta desativada, igual ao PR #224.
+  Testes: `tests/test_pf_conta_fora_da_lista.py`,
+  `tests/test_pf_conta_bloqueada_na_lista.py`.
 - **Saem direto** (`regras_pf.json` ao lado do exe — nomes de gente e de obra,
   fora do repositório): pedaço do centro de custo (`cc_fora`) ou de quem recebe
   (`favorecidos_fora`); e todo cartão ou link. Vão para "Não entraram" com o
