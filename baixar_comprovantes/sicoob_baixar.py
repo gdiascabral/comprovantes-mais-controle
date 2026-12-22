@@ -585,8 +585,29 @@ def _url_da_lista(rota: str, tipo: str, inicio: str, fim: str) -> str:
             f"&dataInicio={inicio}&dataFim={fim}")
 
 
+def _itens_da_lista(dado) -> tuple[list, list]:
+    """(comprovantes, erros) do que a consulta da lista respondeu.
+
+    A lista já veio pura e, desde 21/12/2026, vem embrulhada em
+    {"comprovantes": [...], "erros": [...]}. Formato que não se reconhece é
+    FALHA, nunca "vazio": foi lendo o embrulho como vazio, sem dizer nada, que
+    nenhum boleto era baixado em conta nenhuma. Erro sem item também não é
+    conta parada."""
+    if isinstance(dado, list):
+        return dado, []
+    if isinstance(dado, dict) and isinstance(dado.get("comprovantes"), list):
+        erros = dado.get("erros") or []
+        erros = erros if isinstance(erros, list) else [erros]
+        if erros and not dado["comprovantes"]:
+            raise SicoobFalhou("o Sicoob devolveu erro na lista de "
+                               "comprovantes, sem item nenhum — tente de novo")
+        return dado["comprovantes"], erros
+    raise SicoobFalhou("a lista de comprovantes veio num formato que o app não "
+                       "conhece — o Sicoob mudou; avise quem cuida do app")
+
+
 def listar(page, inicio: str, fim: str, tipo: str = TIPO_TODOS,
-           rotas: "Rotas | None" = None) -> list:
+           rotas: "Rotas | None" = None, avisar=print) -> list:
     """Os comprovantes da conta ABERTA no período.
 
     Devolve lista vazia quando a conta não tem nada — inclusive quando o
@@ -618,9 +639,13 @@ def listar(page, inicio: str, fim: str, tipo: str = TIPO_TODOS,
             dito = (resposta.get("corpo") or "").strip()
             raise SicoobFalhou("a consulta falhou: " + resposta["erro"]
                                + (f" — {dito[:160]}" if dito else ""))
-        rotas.aprender("lista", rota)
         dado = resposta.get("dado")
-        return dado if isinstance(dado, list) else []
+        itens, erros = _itens_da_lista(dado)
+        rotas.aprender("lista", rota)
+        if erros:
+            avisar(f"    o Sicoob devolveu {len(erros)} erro(s) junto da lista "
+                   "de comprovantes — pode faltar algum; confira no site")
+        return itens
 
     ja_tentadas = rotas.candidatas("lista")
     for rota in ja_tentadas:
@@ -1296,7 +1321,7 @@ def baixar_conta(cli, numero: str, inicio: str, fim: str, pasta,
         # conta, só que DEPOIS do Pix.
         falha_dos_comuns = ""
         try:
-            brutos = listar(cli.page, inicio, fim)
+            brutos = listar(cli.page, inicio, fim, avisar=log)
             sem_pix_itens = sem_pix(brutos)
             n_pix_tirados = len(brutos) - len(sem_pix_itens)
             if n_pix_tirados:
