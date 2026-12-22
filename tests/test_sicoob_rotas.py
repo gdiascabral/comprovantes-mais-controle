@@ -413,3 +413,42 @@ def test_conta_errada_na_tela_continua_sem_pix(monkeypatch, tmp_path):
                         log=lambda _m: None)
     assert chamado == []
     assert "99.999-9" in r.motivo
+
+
+# --------------------------------------- a lista embrulhada (21/12/2026)
+
+def test_lista_embrulhada_num_objeto_e_lida(rotas):
+    pagina = Pagina({("GET", LISTA_NOVA):
+                     {"dado": {"comprovantes": [TITULO], "erros": []}}})
+    assert sb.listar(pagina, "01/09/2026", "30/09/2026", rotas=rotas) == [TITULO]
+
+
+def test_objeto_sem_comprovante_nenhum_e_conta_vazia(rotas):
+    pagina = Pagina({("GET", LISTA_NOVA):
+                     {"dado": {"comprovantes": [], "erros": []}}})
+    assert sb.listar(pagina, "01/09/2026", "30/09/2026", rotas=rotas) == []
+
+
+@pytest.mark.parametrize("dado", [{"conteudo": [TITULO]}, {"comprovantes": None},
+                                  "texto", None])
+def test_formato_desconhecido_avisa_em_vez_de_dizer_vazio(rotas, dado):
+    pagina = Pagina({("GET", LISTA_NOVA): {"dado": dado}})
+    with pytest.raises(sb.SicoobFalhou) as e:
+        sb.listar(pagina, "01/09/2026", "30/09/2026", rotas=rotas)
+    assert "formato" in str(e.value)
+
+
+def test_so_erros_e_nenhum_item_nao_e_conta_vazia(rotas):
+    pagina = Pagina({("GET", LISTA_NOVA):
+                     {"dado": {"comprovantes": [], "erros": [{"x": 1}]}}})
+    with pytest.raises(sb.SicoobFalhou):
+        sb.listar(pagina, "01/09/2026", "30/09/2026", rotas=rotas)
+
+
+def test_erros_junto_de_itens_entrega_os_itens_e_avisa(rotas):
+    pagina = Pagina({("GET", LISTA_NOVA):
+                     {"dado": {"comprovantes": [TITULO], "erros": [{"x": 1}]}}})
+    avisos = []
+    assert sb.listar(pagina, "01/09/2026", "30/09/2026", rotas=rotas,
+                     avisar=avisos.append) == [TITULO]
+    assert len(avisos) == 1 and "1 erro" in avisos[0]
