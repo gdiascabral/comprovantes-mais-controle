@@ -37,10 +37,18 @@ do OFX e a Prova precisam saber quais contas do ERP são Sicoob e Inter):
 | `rodada.py` | sem tela: Sicoob (um login + outro acesso se a pessoa disser sim) → cada Inter (um QR por conta) → conferência → ERP só com os que conferem; Parar corta antes da próxima etapa |
 | `importar_erp.py` | "Selecionar novo OFX" em `#/transactions/<id>`, numa aba do robô, esperando o NOME da conta antes do arquivo e "Arquivo OFX importado com sucesso" depois. Só importa, não concilia |
 | `extratos_inter_mes.py` | o mês inteiro do Inter para o fechamento (aba Acessórias): só vai à pasta da empresa o OFX conferido; nada vai ao ERP |
-| `pendentes_regras.py` | puro: o par linha do banco × título. Provas: o NAME do OFX (a descrição digitada no convênio e no boleto, cortada em 32; no Pix, quem recebeu) e o HTML do dia (id da parcela, descrição, favorecido; a marca PAGO não é lida). Linhas de mesma data, valor e histórico são iguais para o ERP: só há par quando há tantos títulos quantas linhas. Travas: conta, vencimento = dia do banco, valor, um centro de custo, sem baixa, C/M da medição. Desempate só pelo HTML nasce desmarcado. Entrada fica nas sobras |
+| `pendentes_regras.py` | puro: o par linha do banco × título. Provas: o NAME do OFX (a descrição digitada no convênio e no boleto, cortada em 32; no Pix, quem recebeu) e o HTML do dia (id da parcela, descrição, favorecido; a marca PAGO não é lida). Linhas de mesma data, valor e histórico são iguais para o ERP: só há par quando há tantos títulos quantas linhas. Travas: conta do título = conta do extrato (nunca baixar título de uma conta em outra; Gustavo, 23/12/2026) e o HTML não o mostra em outra conta, vencimento = dia do banco, valor, rateio que soma a parcela, sem baixa, C/M da medição. Título gêmeo recusado segura o grupo (rival), salvo o já pago pelo OFX desta conta neste dia com linha sobrando no arquivo. Desempate só pelo HTML, Pix sem NAME e nome só parecido nascem desmarcados. Entrada fica nas sobras |
 | `pendentes_erp.py` | as rotas (o `PATCH ofx-transactions` é LEITURA), um envio por vez, título e lista relidos antes, baixa conferida depois. Envio sem resposta nunca se repete: fica no `OFX/conciliados.jsonl` e o app não oferece mais o título. Só o 403 repete, com o token do outro back-end |
-| `pendentes_na_tela.py` | o cartão, na vaga do Anexar (`dona=self.tela`) |
+| `pendentes_na_tela.py` | o cartão, na vaga do Anexar (`dona=self.tela`); para TODAS as contas no primeiro envio que sair diferente; conta de nome repetido no ERP não é lida |
 | `frame.py` | a tela fina; três threads como no resto do app |
+
+**Linha igual em duas contas** (medido em 23/12/2026): o FITID do Sicoob é data
++ valor + sequência, sem a conta. Quando o ERP dá a duas linhas de contas
+diferentes o mesmo identificador, conciliar uma faz a outra sumir das
+pendentes, e o título dela fica aberto embora pago. Por isso o par cuja linha
+existe igual numa conta não lida na rodada fica retido (`segurar_iguais`), e o
+título do HTML com linha no banco, sem pendente e ainda aberto é acusado na
+tela (`a_reler`, `sumidas`). Não testado ao vivo: a gravação pelo próprio app.
 
 **Revisão de dinheiro (16/11/2026), o que impede importar errado:**
 

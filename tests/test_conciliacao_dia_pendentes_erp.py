@@ -269,3 +269,27 @@ def test_acento_estragado_pelo_erp_nao_faz_pular(tmp_path):
         it["transaction"]["memo"] = "D\ufffdB.TIT.COMPE"
     par = dataclasses.replace(_par("a"), memo="DÉB.TIT.COMPE")
     assert [x.situacao for x in _conciliar(erp, [par], tmp_path)] == [e.OK]
+
+
+def test_baixa_em_outra_conta_diz_isso(tmp_path):
+    erp = Erp()
+    erp.ao_enviar = lambda c: erp.baixar(c, account={"id": "OUTRA"}) or (200, "r")
+    r = _conciliar(erp, [_par("a"), _par("b")], tmp_path)
+    assert [x.situacao for x in r] == [e.INCERTO] and "OUTRA CONTA" in r[0].motivo
+
+
+def test_o_titulo_e_a_ultima_leitura_antes_do_envio(tmp_path):
+    erp, ordem = Erp(), []
+
+    def pedir(metodo, url, h, c):
+        ordem.append("lista" if "/ofx-transactions?" in url else
+                     "envio" if url.endswith("/import") else "titulo")
+        return erp.pedir(metodo, url, h, c)
+    e.conciliar(e.Acesso(pedir, dict(CAB), lambda: {}), "C", [_par("a")], tmp_path,
+                esperar=lambda s: None, conta_nome="ALFA")
+    assert ordem[ordem.index("envio") - 1] == "titulo"
+
+
+def test_pago_no_banco_e_aberto_no_erp_e_lido_pelo_html():
+    erp = Erp()
+    assert set(e.ler_parcelas(_acesso(erp), ["a", "b"])) == {"a", "b"}

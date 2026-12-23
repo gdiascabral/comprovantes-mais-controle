@@ -53,7 +53,7 @@ def lido(valor=95.0, venc=DIA, paids=(), pendente=None, conta=CONTA, cc=("RUA 1 
 
 
 def rodar(itens, titulos, texto, html=None, incertos=()):
-    return p.montar(itens, titulos, p.linhas_do_ofx([texto]), html or {}, CONTA, incertos)
+    return p.montar(itens, titulos, p.linhas_do_ofx([texto]), html or {}, CONTA, incertos, conta_id="C")
 
 
 # ------------------------------------------------------------- leituras
@@ -322,8 +322,9 @@ def test_titulo_parcelado_com_rateio_do_total_fica_de_fora():
 ZETA = "Pix enviado Loja Zeta"
 
 
-def _pago(origem):
-    return [{"paidValue": 95.0, "transactionRegistry": {"origin": origem} if origem else None}]
+def _pago(origem, conta="C", dia=DIA):
+    return [{"paidValue": 95.0, "account": {"id": conta}, "payingDate": f"{dia}T00:00:00",
+             "transactionRegistry": {"origin": origem} if origem else None}]
 
 
 def test_gemeo_com_baixa_a_mao_impede_o_par():
@@ -460,3 +461,60 @@ def test_linha_igual_ja_conciliada_com_prova_do_html_nasce_desmarcada():
     pares, _ = rodar([item(-95, CONV, sugestao("a"))], {"a": lido()},
                      ofx((-95, CONV, CORTE), (-95, CONV, "RUA OUTRA LT 9 TAXA 777")), html)
     assert [x.certo for x in pares] == [False]
+
+
+# --------------------------------------- segunda revisão, 23/12/2026
+
+def test_gemeo_pago_pelo_ofx_de_outra_conta_ou_sem_linha_sobrando_impede():
+    linha = [item(-95, PIX, sugestao("a"), sugestao("b"))]
+    duas = ofx((-95, PIX, ZETA), (-95, PIX, ZETA))
+    for baixa, texto in ((_pago("OFX", conta="OUTRA"), duas), (_pago("OFX", dia="2026-12-21"), duas),
+                         (_pago("OFX"), ofx((-95, PIX, ZETA)))):
+        t = {"a": lido(paids=baixa, pendente=0), "b": lido()}
+        assert rodar(linha, t, texto)[0] == []
+
+
+@pytest.mark.parametrize("banco, fav", [
+    ("Zoraide Quintela Prado", "BELTRANO QUINTELA PRADO"),
+    ("Horizonte Quintela Tintas", "QUINTELA HORIZONTE MADEIRAS")])
+def test_dois_sobrenomes_em_comum_pedem_conferencia(banco, fav):
+    pares, _ = rodar([item(-95, PIX, sugestao("a", fav=fav))], {"a": lido()},
+                     ofx((-95, PIX, f"Pix enviado {banco}")))
+    assert not any(x.certo for x in pares)
+
+
+def test_pix_sem_name_nasce_desmarcado():
+    memo = "PIX ENVIADO BELTRANO QUINTELA"
+    pares, _ = rodar([item(-95, memo, sugestao("a"))], {"a": lido()}, ofx((-95, memo, "")), NO_HTML)
+    assert not any(x.certo for x in pares)
+
+
+def test_medicao_cortada_pelo_banco_pede_conferencia():
+    cc = "RUA 1 QD 2 LT 3 CASA AZ"
+    nome = f"{cc} C 45 M 12"[:32]
+    assert nome.endswith("M 1")
+    pares, _ = rodar([item(-95, CONV, sugestao("a"))],
+                     {"a": lido(cc=(cc,), desc="Mão de obra - 45 - Medição: 12")}, ofx((-95, CONV, nome)))
+    assert [x.certo for x in pares] == [False]
+
+
+def test_linha_igual_em_conta_que_nao_foi_lida_segura_o_par():
+    par = p.Par(DIA, -9500, PIX, ZETA, "a", "LOJA ZETA", "L", "", "", "x")
+    iguais = p.linhas_do_ofx([ofx((-95, PIX, "Pix enviado Outro"))])
+    assert p.segurar_iguais([par], {"BETA": iguais})[0] == []
+    assert "BETA" in p.segurar_iguais([par], {"BETA": iguais})[1][0].motivo
+    outras = p.linhas_do_ofx([ofx((-96, PIX, ZETA))])
+    assert p.segurar_iguais([par], {"BETA": outras}) == ([par], [])
+
+
+def test_html_acusa_titulo_pago_no_banco_cuja_linha_sumiu():
+    linhas = p.linhas_do_ofx([ofx((-95, PIX, ZETA), (-95, PIX, ZETA), (-40, PIX, "Pix enviado X"))])
+    h = {k: {"descricao": k, "favorecido": "LOJA ZETA", "conta": c, "centavos": v, "vence": d}
+         for k, c, v, d in (("a", CONTA, 9500, DIA), ("b", "BETA", 9500, DIA),
+                            ("c", CONTA, 9500, "2026-12-21"), ("d", CONTA, 7700, DIA))}
+    assert p.a_reler([], linhas, h, CONTA) == ["a"]
+    assert p.a_reler([item(-95, PIX)] * 2, linhas, h, CONTA) == []
+    aberto = {"plannedValue": 95.0, "pendingValue": 95.0, "paids": []}
+    s = p.sumidas({"a": aberto}, h, DIA)
+    assert s[0].centavos == -9500 and "aberto" in s[0].motivo
+    assert p.sumidas({"a": {**aberto, "pendingValue": 0, "paids": [{}]}}, h, DIA) == []

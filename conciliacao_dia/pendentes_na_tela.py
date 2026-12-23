@@ -11,6 +11,7 @@ import queue
 import threading
 from tkinter import messagebox, ttk
 
+import util
 import widgets
 
 from . import pendentes_erp as erp
@@ -143,23 +144,47 @@ class PendentesNaTela:
                 self.tela.q.put(("status", f"Lendo as pendentes: {c.nome} ({i + 1} de "
                                            f"{len(contas)})"))
                 try:
+                    if self._nome_repetido(c):
+                        raise erp.ErpNaoRespondeu("há duas contas com o mesmo nome no ERP")
                     itens, titulos = erp.ler_conta(ac, c.erp_id, self._parar.is_set,
                                                     api.page.wait_for_timeout)
                     linhas = regras.linhas_do_ofx(erp.textos_ofx(self.tela._pasta_ofx(), c.erp_id))
                     if self._parar.is_set():
                         saida.append((c, [], [], "não foi lida até o fim (Parar)"))
                         continue
-                    pares, sobras = regras.montar(itens, titulos, linhas, html, c.nome, incertos)
+                    pares, sobras = regras.montar(itens, titulos, linhas, html, c.nome, incertos,
+                                                  conta_id=c.erp_id)
+                    abertas = erp.ler_parcelas(ac, regras.a_reler(itens, linhas, html, c.nome))
+                    if abertas:
+                        sobras += regras.sumidas(abertas, html, max(
+                            ln.dia for ln in linhas if ln.centavos < 0))
                     saida.append((c, pares, sobras, ""))
                 except Exception as e:                      # noqa: BLE001
                     saida.append((c, [], [], str(e) or type(e).__name__))
                     self.tela._log(f"[!] {c.nome}: não li as pendentes: {e}")
-            self.q.put(("lido", saida))
+            self.q.put(("lido", self._reter_iguais(saida)))
             fim = "Pendentes lidas. Confira a lista antes de conciliar."
         except Exception as e:                              # noqa: BLE001
             self.tela._log("\n" + widgets.recado_de_erro(e, "Não consegui ler as pendentes."))
         finally:
             self.q.put(("fim", fim))
+
+    def _nome_repetido(self, conta):
+        nome = util.norm_espaco(conta.nome)
+        return len({c.erp_id for c in self.tela.contas_ofx
+                    if util.norm_espaco(c.nome) == nome}) > 1
+
+    def _reter_iguais(self, saida):
+        """Sem o par cuja linha existe igual numa conta que não foi lida."""
+        pasta, lidas = self.tela._pasta_ofx(), {c.erp_id for c, _, _, erro in saida if not erro}
+        nomes = {c.erp_id: c.nome for c in self.tela.contas_ofx}
+        fora = {nomes.get(i, "outra conta"): regras.linhas_do_ofx(erp.textos_ofx(pasta, i))
+                for i in erp.contas_com_ofx(pasta, todas=True) - lidas}
+        novas = []
+        for c, pares, sobras, erro in saida:
+            livres, presos = regras.segurar_iguais(pares, fora)
+            novas.append((c, livres, sobras + presos, erro))
+        return novas
 
     def _receber(self, contas):
         self.contas = contas
@@ -241,7 +266,7 @@ class PendentesNaTela:
         if not messagebox.askokcancel(TITULO, (
                 f"Conciliar {n} linha(s) no Mais Controle, {_reais(total)}?\n\n{linhas}\n\n"
                 "Cada título recebe a baixa com a data do banco. O app confere um por um e para "
-                "a conta no primeiro que sair diferente.")):
+                "tudo no primeiro que sair diferente.")):
             return
         if self.tela.anx.avisar_se_ocupado("a Conciliação", aba=self.tela):
             return
@@ -264,6 +289,9 @@ class PendentesNaTela:
                 feitos += erp.conciliar(ac, conta.erp_id, pares, self.tela._pasta_ofx(),
                                         conta_nome=conta.nome, esperar=api.page.wait_for_timeout,
                                         parar=self._parar.is_set, avisar=avisar)
+                if feitos and feitos[-1].situacao in (erp.INCERTO, erp.FALHOU):
+                    fim = " Parei tudo no que saiu diferente: confira no ERP antes de seguir."
+                    break
         except Exception as e:                              # noqa: BLE001
             self.tela._log("\n" + widgets.recado_de_erro(e, "A conciliação parou no meio."))
             fim = " Parou no meio: veja o Registro."

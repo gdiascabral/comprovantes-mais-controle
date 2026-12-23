@@ -19,7 +19,8 @@ O registro é desta máquina: outra não sabe do envio sem confirmação daqui.
 o identificador que ele gera é data + valor + sequência, sem a conta. Dois
 pagamentos iguais no mesmo dia em duas contas: conciliado o primeiro, o segundo
 some das pendentes se o OFX da conta dele ainda não tinha sido aberto. Por isso
-se leem TODAS as contas antes de conciliar qualquer uma.
+par com linha igual numa conta não lida fica retido (`segurar_iguais`), e o HTML
+acusa o título pago que seguiu aberto (`a_reler`, `sumidas`).
 
 Tudo roda na vaga do Anexar: os pedidos saem de dentro da página logada.
 """
@@ -181,6 +182,10 @@ def ler_conta(ac: Acesso, conta_id: str, parar=lambda: False,
     return itens, titulos
 
 
+def ler_parcelas(ac: Acesso, parcelas) -> dict:
+    return {k: ac.get(f"payable-installments/{k}") for k in parcelas}
+
+
 # -------------------------------------------------------------- gravação
 
 def _anotar(pasta: Path, par, conta_id: str, situacao: str) -> None:
@@ -211,8 +216,6 @@ def incertos(pasta) -> set[str]:
 
 def _um(ac, conta_id, conta_nome, par, pasta, esperar) -> Resultado:
     presos = incertos(pasta)                        # relido: a tela pode estar velha
-    titulo = {"parcela": ac.get(f"payable-installments/{par.parcela}"),
-              "overview": ac.get(f"payable-installments/{par.parcela}/overview")}
     item = sugestao = None
     for it in pendentes(ac, conta_id):
         t = it["transaction"]
@@ -222,6 +225,9 @@ def _um(ac, conta_id, conta_nome, par, pasta, esperar) -> Resultado:
                 par.dia, par.centavos) and regras.mesmo_historico(t.get("memo"), par.memo)):
             item = it
             break
+    # Por último: conta, baixa e vencimento de AGORA, não de antes da lista.
+    titulo = {"overview": ac.get(f"payable-installments/{par.parcela}/overview"),
+              "parcela": ac.get(f"payable-installments/{par.parcela}")}
     porque = regras.recusa(sugestao or {"installmentId": par.parcela}, titulo, par.dia,
                            par.centavos, conta_nome, presos)
     if item is None and ("baixa" not in porque and "confirmação" not in porque):
@@ -254,6 +260,9 @@ def _um(ac, conta_id, conta_nome, par, pasta, esperar) -> Resultado:
         r = Resultado(par, OK)
     elif recusado and depois is not None and not depois.get("paids"):
         r = Resultado(par, FALHOU, f"o ERP recusou ({status}); nada foi gravado")
+    elif depois and any((b.get("account") or {}).get("id") != conta_id
+                        for b in depois.get("paids") or []):
+        r = Resultado(par, INCERTO, "a baixa caiu em OUTRA CONTA: desfaça no ERP")
     elif depois and depois.get("paids"):
         r = Resultado(par, INCERTO, "a baixa saiu diferente do esperado: confira no ERP")
     else:
@@ -291,9 +300,12 @@ def _ofx_enviados(pasta_ofx):
     return saida
 
 
-def contas_com_ofx(pasta_ofx) -> set[str]:
-    """As contas dos OFX importados no dia mais recente."""
+def contas_com_ofx(pasta_ofx, todas: bool = False) -> set[str]:
+    """As contas dos OFX importados no dia mais recente (`todas`: na janela
+    inteira de dias)."""
     enviados = _ofx_enviados(pasta_ofx)
+    if todas:
+        return {i for i, _ in enviados}
     if not enviados:
         return set()
     dia = enviados[0][1].parent.parent.name[:10]

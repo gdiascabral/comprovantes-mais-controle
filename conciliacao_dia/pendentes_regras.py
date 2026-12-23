@@ -120,6 +120,10 @@ def linhas_do_ofx(textos) -> list[LinhaOfx]:
     return saida
 
 
+def _iso(br) -> str:
+    return "-".join(reversed(str(br or "").split("/")))
+
+
 def descricoes_do_html(textos) -> dict[str, dict]:
     """{id da parcela: {"descricao", "favorecido"}}. O primeiro texto manda;
     HTML de outro formato é pulado."""
@@ -135,7 +139,9 @@ def descricoes_do_html(textos) -> dict[str, dict]:
                 if parc:
                     saida.setdefault(parc, {"descricao": str(e.get("descricao") or ""),
                                             "favorecido": str(e.get("favorecido") or ""),
-                                            "conta": str(conta.get("nome") or "")})
+                                            "conta": str(conta.get("nome") or ""),
+                                            "centavos": e.get("centavos"),
+                                            "vence": _iso(e.get("vencimento"))})
     return saida
 
 
@@ -155,13 +161,19 @@ def _ficha(sugestao: dict, titulo: dict | None) -> dict | None:
     return {"parcela": sugestao["installmentId"], "vence": str(parc["plannedDate"])[:10],
             "valor": centavos(parc["plannedValue"]), "aberto": centavos(parc["pendingValue"]),
             "baixas": len(parc["paids"]),
-            "so_ofx": bool(parc["paids"]) and all(
-                ((b or {}).get("transactionRegistry") or {}).get("origin") == "OFX"
-                for b in parc["paids"]),
+            "pagos": parc["paids"],
             "conta": ov["accountName"], "cc": cc, "desc": desc,
             "doc": str(sugestao.get("documentNumber") or "").strip(),
             "oc": str((ov.get("purchaseOrder") or {}).get("number") or "").strip(),
             "fav": str((sugestao.get("participant") or {}).get("name") or "").strip()}
+
+
+def _pago_aqui(f: dict, dia: str, conta_id: str) -> bool:
+    """Baixado pelo OFX DESTA conta neste dia: a linha dele já foi gasta."""
+    return bool(f["pagos"]) and all(
+        ((b or {}).get("transactionRegistry") or {}).get("origin") == "OFX"
+        and str(b.get("payingDate") or "")[:10] == dia
+        and (b.get("account") or {}).get("id") == conta_id for b in f["pagos"])
 
 
 def _br(dia: str) -> str:
@@ -201,8 +213,10 @@ def _mesma_pessoa(nome: str, fav: str) -> int:
     do_banco, do_fav = _norm(limpo).split(), _norm(fav).split()
     if not do_banco or not do_fav:
         return 0
+    proprias = [[x for x in nome if not x.isdigit()] for nome in (do_banco, do_fav)]
     if ag.pontos_do_nome({"favorecido": fav}, {"detalhe": limpo}):
-        return 2
+        # Dois sobrenomes em comum são parentes; o primeiro nome decide.
+        return 2 if all(proprias) and proprias[0][0] == proprias[1][0] else 1
     if do_fav[0] == "REEMBOLSO":
         pessoa = [x for x in do_fav[1:] if x not in ("ENG", "DE")]
         return 2 if len(pessoa) >= 2 and do_banco[:len(pessoa)] == pessoa else 0
@@ -272,8 +286,15 @@ def _medicao(f: dict, textos) -> int:
     certo = contrato_e_medicao(f["desc"])
     if not certo:
         return 2
-    lidos = [m.groups() for x in textos
-             for m in [re.search(r"\bC (\w+) M (\w+)\b", _norm(x))] if m]
+    lidos = []
+    for x in textos:
+        m = re.search(r"\bC (\w+) M (\w+)\b", _norm(x))
+        if not m:
+            continue
+        pela_metade = len(x) in (CORTE_DO_NAME - 1, CORTE_DO_NAME) and m.end() == len(_norm(x))
+        if not (pela_metade and m[1] == _norm(certo[0]) and m[2] != _norm(certo[1])
+                and _norm(certo[1]).startswith(m[2])):
+            lidos.append(m.groups())
     if not lidos:
         return 1
     return 2 if all(x == (_norm(certo[0]), _norm(certo[1])) for x in lidos) else 0
@@ -361,7 +382,7 @@ def _casar_grupo(n: int, linhas, fichas, rivais, html):
     no_html = [f for f in resto if f["parcela"] in html]
     if not any(grupos):
         if len(linhas) == n == len(no_html):
-            unico = len(resto) == n and not rivais
+            unico = len(resto) == n and not rivais and not _e_pix(linhas[0])
             fechar(no_html, linhas, n,
                    "conta, valor, vencimento e HTML do dia" if unico else SO_HTML, unico)
         return pares, (motivos or ["o OFX não diz o que foi pago e o HTML do dia não resolve"])[0]
@@ -414,9 +435,9 @@ def recusa(sugestao: dict, titulo, dia: str, valor: int, conta: str, incertos=()
 
 
 def montar(itens, titulos: dict, linhas_ofx, html: dict, conta: str,
-           incertos=()) -> tuple[list[Par], list[Sobra]]:
+           incertos=(), *, conta_id: str) -> tuple[list[Par], list[Sobra]]:
     """Os pares e as sobras de UMA conta. `titulos`: {parcela: {"parcela",
-    "overview"}} lidos agora; `conta`: o nome dela no ERP."""
+    "overview"}} lidos agora; `conta` e `conta_id`: o nome e o id no ERP."""
     grupos: dict[tuple, list] = {}
     for it in itens:
         t = it["transaction"]
@@ -433,7 +454,7 @@ def montar(itens, titulos: dict, linhas_ofx, html: dict, conta: str,
         else:
             sugestoes = {m["installmentId"]: m for it in do_grupo
                          for m in it.get("possibleMatches") or [] if m.get("installmentId")}
-            fichas, recusas, rivais = [], [], []
+            fichas, recusas, rivais, pagos = [], [], [], []
             for parc, m in sugestoes.items():
                 r = recusa(m, titulos.get(parc), dia, valor, conta, incertos)
                 f = _ficha(m, titulos.get(parc))
@@ -445,9 +466,14 @@ def montar(itens, titulos: dict, linhas_ofx, html: dict, conta: str,
                     continue
                 recusas.append(r)
                 # Pago pelo OFX já gastou a linha dele; pago à mão, não.
-                if f and r not in (OUTRA_CONTA, OUTRO_VALOR) and (
-                        parc in incertos or not f["so_ofx"]):
-                    rivais.append((f, r))
+                if f and r not in (OUTRA_CONTA, OUTRO_VALOR):
+                    aqui = parc not in incertos and _pago_aqui(f, dia, conta_id)
+                    (pagos if aqui else rivais).append((f, r))
+            # Cada pago pelo OFX tem de ter a linha dele, além das pendentes.
+            no_banco = sum((ln.dia, ln.centavos) == (dia, valor) for ln in linhas_ofx)
+            na_fila = sum(len(g) for (d, v, _), g in grupos.items() if (d, v) == (dia, valor))
+            if no_banco < na_fila + len(pagos):
+                rivais += pagos
             if any("ler o título" in r for r in recusas):
                 motivo = "não consegui ler o título no ERP"
             elif fichas:
@@ -469,6 +495,48 @@ def montar(itens, titulos: dict, linhas_ofx, html: dict, conta: str,
             sobras.append(Sobra(dia, valor or 0, str(do_grupo[0]["transaction"].get("memo") or ""),
                                 nomes[k] if k < len(nomes) else "", motivo))
     return pares_ok, sobras
+
+
+def segurar_iguais(pares, nao_lidas: dict) -> tuple[list[Par], list[Sobra]]:
+    """O ERP confunde linhas de mesma data, valor e histórico de contas
+    diferentes: conciliar aqui faz sumir a de lá. `nao_lidas`: {nome da conta:
+    linhas do OFX} das contas que não foram lidas nesta rodada."""
+    livres, presos = [], []
+    for x in pares:
+        quem = next((nome for nome, linhas in nao_lidas.items() for ln in linhas
+                     if (ln.dia, ln.centavos) == (x.dia, x.centavos)
+                     and mesmo_historico(x.memo, ln.memo)), "")
+        if quem:
+            presos.append(Sobra(x.dia, x.centavos, x.memo, x.banco,
+                                f"{quem} tem linha igual e não foi lida: leia as duas juntas"))
+        else:
+            livres.append(x)
+    return livres, presos
+
+
+def a_reler(itens, linhas_ofx, html: dict, conta: str) -> list[str]:
+    """As parcelas do HTML desta conta que o banco parece ter pago no último
+    dia do OFX e que não têm linha pendente: falta saber se têm baixa."""
+    saidas = [ln for ln in linhas_ofx if ln.centavos < 0]
+    if not saidas:
+        return []
+    dia = max(ln.dia for ln in saidas)
+    banco = [ln.centavos for ln in saidas if ln.dia == dia]
+    fila = [centavos(it["transaction"]["amount"]) for it in itens
+            if str(it["transaction"]["date"])[:10] == dia]
+    return [k for k, v in html.items()
+            if v.get("vence") == dia and v.get("centavos")
+            and util.norm_espaco(v.get("conta") or "") == util.norm_espaco(conta)
+            and banco.count(-v["centavos"]) > fila.count(-v["centavos"])]
+
+
+def sumidas(parcelas: dict, html: dict, dia: str) -> list[Sobra]:
+    """Das relidas, as que seguem abertas: pagas no banco e sem pendente."""
+    return [Sobra(dia, -html[k]["centavos"], "", html[k]["favorecido"],
+                  f"{html[k]['descricao']}: há linha no banco, mas ela não está nas pendentes e o "
+                  "título segue aberto. Confira, para não pagar de novo")
+            for k, t in parcelas.items()
+            if not t.get("paids") and centavos(t.get("pendingValue"))]
 
 
 # --------------------------------------------------------------- o pedido

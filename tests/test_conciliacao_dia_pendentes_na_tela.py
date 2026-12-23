@@ -70,7 +70,7 @@ def test_antes_da_leitura_do_erp_fica_apagado(aba):
 def test_le_as_marcadas_e_sem_marca_as_do_ultimo_ofx(aba, monkeypatch):
     lidas = []
     monkeypatch.setattr(t.erp, "ler_conta", lambda ac, i, parar, esperar: lidas.append(i) or ([], {}))
-    monkeypatch.setattr(t.erp, "contas_com_ofx", lambda pasta: {"B"})
+    monkeypatch.setattr(t.erp, "contas_com_ofx", lambda pasta, todas=False: {"B"})
     aba.pendentes.ler()
     aba.pendentes._drain_uma_vez()
     aba._alternar("A")
@@ -148,3 +148,40 @@ def test_parar_no_meio_mostra_as_contas_que_nao_foram_lidas(aba, monkeypatch):
     aba.pendentes._drain_uma_vez()
     textos = [aba.pendentes.t.item(i, "text") for i in aba.pendentes.t.get_children()]
     assert len(textos) == 2 and any("não foi lida" in x for x in textos)
+
+
+def test_incerto_para_todas_as_contas(aba, monkeypatch):
+    enviados = []
+
+    def conciliar(ac, conta, pares, pasta, **k):
+        enviados.append(conta)
+        return [e.Resultado(x, e.INCERTO, "a baixa caiu em OUTRA CONTA") for x in pares]
+    monkeypatch.setattr(t.erp, "conciliar", conciliar)
+    monkeypatch.setattr(t.messagebox, "askokcancel", lambda *x, **k: True)
+    aba.pendentes._receber([(aba.contas_ofx[0], [_par("a")], [], ""),
+                            (aba.contas_ofx[1], [_par("b")], [], "")])
+    aba.pendentes.conciliar()
+    assert enviados == ["A"]
+
+
+def test_conta_de_nome_repetido_no_erp_nao_e_lida(aba, monkeypatch):
+    import dataclasses
+    aba.contas_ofx.append(dataclasses.replace(aba.contas_ofx[0], erp_id="Z", nome="conta  a"))
+    monkeypatch.setattr(t.erp, "ler_conta", lambda *x: pytest.fail("leu"))
+    aba.marcadas = {"A"}
+    aba.pendentes.ler()
+    aba.pendentes._drain_uma_vez()
+    assert "mesmo nome" in aba.pendentes.contas[0][3]
+
+
+def test_linha_igual_em_conta_nao_lida_segura(aba, monkeypatch):
+    monkeypatch.setattr(t.erp, "ler_conta", lambda *x: ([], {}))
+    monkeypatch.setattr(t.erp, "contas_com_ofx", lambda pasta, todas=False: {"A", "B"})
+    monkeypatch.setattr(t.regras, "montar", lambda *x, **k: ([_par("a")], []))
+    igual = p.LinhaOfx("2026-12-22", -9500, "PIX", "Pix enviado Outro")
+    monkeypatch.setattr(t.regras, "linhas_do_ofx", lambda textos: [igual])
+    monkeypatch.setattr(t.erp, "textos_ofx", lambda pasta, i: [])
+    aba.marcadas = {"A"}
+    aba.pendentes.ler()
+    aba.pendentes._drain_uma_vez()
+    assert aba.pendentes.marcados == set() and "CONTA B" in aba.pendentes.contas[0][2][0].motivo
