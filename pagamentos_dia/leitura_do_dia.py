@@ -27,8 +27,10 @@ sempre com `entradas`, `resultado`, `analise` = None e `grupos` vazio.
 """
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from . import (boletos_somados, confirmacao, html_pf, ia_do_dia, ocr_boleto, parcelas, qr_pix,
                relatorio)
@@ -69,6 +71,8 @@ class LeituraDosPagamentos:
     #: (`separar_adiantados`); vazio sem `adiantar_ate`.
     adiantados: set = field(default_factory=set)
     adiantar_ate: object = None                 # date, quando adiantou
+    #: A lista veio só com os em aberto: não há já pagos em `lancamentos`.
+    so_abertos: bool = False
 
 
 class _Cronometro:
@@ -89,6 +93,83 @@ def resumo_dos_tempos(tempos: dict) -> str:
         seg = int(round(seg))
         return f"{seg // 60} min {seg % 60:02d} s" if seg >= 60 else f"{seg} s"
     return " · ".join(f"{nome} {dur(seg)}" for nome, seg in (tempos or {}).items())
+
+class ProvaDosAbertos:
+    """`type=PENDING` traz o título pago EM PARTE? Em 23/12/2026 a lista dos
+    em aberto foi igual à completa (287 = 287), mas nenhum daqueles estava pago
+    em parte. Um que faltasse sumiria calado do dia; por isso, até haver prova,
+    a releitura do fim continua pedindo a lista COMPLETA e compara:
+
+    - um pago em parte que está nas duas listas prova: a releitura também
+      passa a pedir só os em aberto;
+    - um que falta na rápida desmente: a leitura completa volta a valer;
+    - período sem nenhum pago em parte não diz nada, e a próxima confere.
+
+    O resultado fica num arquivo ao lado do app. Sem ele, ou estragado = sem
+    prova. `caminho` None (teste) não grava."""
+
+    ARQUIVO = "leitura_em_aberto.json"
+
+    def __init__(self, pasta=None):
+        self._arq = Path(pasta) / self.ARQUIVO if pasta else None
+        self.estado = ""                         # "" | "provado" | "desmentido"
+        try:
+            lido = json.loads(self._arq.read_text(encoding="utf-8"))["estado"]
+            self.estado = lido if lido in ("provado", "desmentido") else ""
+        except (AttributeError, OSError, ValueError, KeyError, TypeError):
+            pass
+
+    @property
+    def rapida(self) -> bool:
+        return self.estado != "desmentido"
+
+    @property
+    def provada(self) -> bool:
+        return self.estado == "provado"
+
+    def comparar(self, da_rapida, da_completa) -> list:
+        """Os pagos em parte que a rápida não trouxe; guarda a conclusão."""
+        tinha = {str(i.get("id")): bool(i.get("sumOfPaidValues")) for i in da_rapida}
+        abertos = [i for i in da_completa if not i.get("paid")]
+        faltam = [i for i in abertos if i.get("sumOfPaidValues") and str(i.get("id")) not in tinha]
+        if faltam:
+            self._guardar("desmentido")
+        elif any(tinha.values()) and all(str(i.get("id")) in tinha for i in abertos):
+            # Só prova o que JÁ era parcial na lista rápida (o que foi pago em
+            # parte durante a leitura não diz nada) e sem nenhum aberto a menos.
+            self._guardar("provado")
+        return faltam
+
+    def _guardar(self, estado) -> None:
+        self.estado = estado
+        if self._arq is None:
+            return
+        try:
+            self._arq.write_text(json.dumps({"estado": estado}), encoding="utf-8")
+        except OSError:
+            pass                                 # sem gravar, a próxima confere de novo
+
+
+#: As etapas da leitura, na ordem, para a tela dizer "etapa 2 de 7".
+ETAPAS = ("lista", "anexos e detalhes", "contatos", "baixar e ler anexos",
+          "conferir a lista", "parcelas", "apurar")
+
+
+#: Um período de pelo menos tantos dias com menos de tantos lançamentos é
+#: suspeito: em 18 e 21/12/2026 duas buscas de um mês voltaram com 0 e 2
+#: lançamentos (o normal era ~2.300) e saíram como "ok", caladas.
+DIAS_PARA_ESTRANHAR, MINIMO_ESPERADO = 7, 5
+
+
+def lista_curta(quantos, ini, fim, so_abertos=False) -> str:
+    """O aviso da lista que voltou curta demais para o período ("" = normal)."""
+    dias = (fim - ini).days + 1
+    if dias < DIAS_PARA_ESTRANHAR or quantos >= MINIMO_ESPERADO:
+        return ""
+    return (f"LISTA SUSPEITA: o Mais Controle devolveu só {quantos} lançamento(s) "
+            f"{'em aberto ' if so_abertos else ''}em {dias} dias. Confira na tela de "
+            "Pagamentos do ERP antes de usar esta leitura; se houver mais, busque de novo")
+
 
 def separar_adiantados(lancamentos, anexos, fim) -> tuple[list, set, int]:
     """`(ficam, ids_adiantados, fora)`: os lançamentos com vencimento depois
@@ -401,13 +482,22 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
                    progresso=lambda f, t: None, cancelar=lambda: False,
                    contas_escolhidas=None, relogio=time.monotonic, ia=None,
                    contas_conhecidas=None, contas_bloqueadas=(),
-                   adiantar_ate=None, **leitores) -> LeituraDosPagamentos:
+                   adiantar_ate=None, prova_abertos=None,
+                   na_etapa=lambda nome: None, **leitores) -> LeituraDosPagamentos:
     """Busca, lê os anexos e apura como a Remessa, de `ini` a `fim` (date).
 
     `adiantar_ate` (date depois de `fim`) lê também os vencimentos até ele,
     mas deles só o que se paga por código de barras (`separar_adiantados`),
     antes de ler detalhe e anexo de quem sai. `leitura.periodo` continua
     `(ini, fim)`: o dia de trabalho não muda.
+
+    `na_etapa(nome)` avisa o começo de cada uma das `ETAPAS`.
+
+    `prova_abertos` (`ProvaDosAbertos`, as telas do dia, 23/12/2026): a lista
+    pede só o que está em aberto, e com ela os anexos e os detalhes; a
+    releitura do fim só quando já se provou que nada falta nela. Os já pagos não
+    vêm em `leitura.lancamentos`. O que foi pago NO MEIO some da segunda
+    lista e cai em `sairam`: fora da apuração, com aviso.
 
     `api` é a `mc_api` da sessão do Chrome do app (`anx.garantir_sessao()`);
     `abrir_historico`/`carregar_mapas` são os do `analisar_remessa`;
@@ -450,7 +540,12 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
     if not api.capturar_credenciais(log):
         raise RuntimeError("A tela de Pagamentos não carregou a lista no Chrome.")
     ate = adiantar_ate if adiantar_ate and adiantar_ate > fim else fim
-    brutos = api.listar_a_pagar(f"{ini:%Y-%m-%d}", f"{ate:%Y-%m-%d}", log=log)
+    # Só passa o parâmetro quando pedido: a api de quem não o conhece segue valendo.
+    so_abertos = prova_abertos is not None and prova_abertos.rapida
+    da_lista = {"so_abertos": True} if so_abertos else {}
+    na_etapa("lista")
+    leitura.so_abertos = so_abertos
+    brutos = api.listar_a_pagar(f"{ini:%Y-%m-%d}", f"{ate:%Y-%m-%d}", log=log, **da_lista)
     leitura.lancamentos = relatorio.filtrar_periodo(brutos, ini, ate, log=log)
     if escolhidas is not None and contas_conhecidas is not None:
         leitura.contas_fora_da_lista = contas_fora_da_lista(
@@ -463,9 +558,17 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
                     "contas (o ERP não a mostra para este usuário — bloqueado nela?): "
                     "os lançamentos dela entraram no HTML; confira")
     crono.etapa("lista")
+    if ate > fim:
+        leitura.adiantar_ate = ate
     if not leitura.lancamentos:
+        aviso = lista_curta(0, ini, fim, so_abertos)
+        if aviso:
+            leitura.avisos.append(aviso)
         leitura.resultado = relatorio.Resultado(contas={}, omitidos=[])
         return leitura
+    aviso = lista_curta(len(leitura.lancamentos), ini, fim, so_abertos)
+    if aviso:
+        leitura.avisos.append(aviso)
 
     pedir = leitura.lancamentos
     if escolhidas is not None:
@@ -475,25 +578,34 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
         if fora:
             log(f"  {fora} lançamento(s) já pago(s) ou de outra conta: "
                 "sem anexo nem detalhe pedidos.")
+    na_etapa("anexos e detalhes")
     titulos = sorted({str(i.get("tradePayableId")) for i in pedir
                       if i.get("tradePayableId")})
     if not api._req_anexos:
         api.capturar_credenciais_anexos(leitura.lancamentos[0].get("id"))
     leitura.anexos = api.anexos_de_titulos(titulos, log=log, progresso=progresso,
                                            cancelar=cancelar)
+    recusados = set()
     if ate > fim:
-        leitura.adiantar_ate = ate
+        if cancelar():
+            # Anexos pela metade: boleto sem anexo lido sairia como Pix.
+            leitura.interrompida = True
+            return leitura
+        antes = {str(i.get("id")) for i in leitura.lancamentos}
         leitura.lancamentos, leitura.adiantados, fora = separar_adiantados(
             leitura.lancamentos, leitura.anexos, fim)
+        recusados = antes - {str(i.get("id")) for i in leitura.lancamentos}
         log(f"  Adiantados: {len(leitura.adiantados)} de código de barras com vencimento "
             f"até {ate:%d/%m}; {fora} de Pix/transferência dos dias seguintes ficaram de fora.")
         if not leitura.lancamentos:
             leitura.resultado = relatorio.Resultado(contas={}, omitidos=[])
             return leitura
-    ids = [str(i.get("id")) for i in pedir if i.get("id")]
+    ids = [str(i.get("id")) for i in pedir
+           if i.get("id") and str(i.get("id")) not in recusados]
     leitura.overviews = api.listar_overviews(ids, log=log, progresso=progresso,
                                              cancelar=cancelar)
     crono.etapa("anexos e detalhes")
+    na_etapa("contatos")
     try:
         leitura.participantes = api.listar_participantes(log=log)
     except Exception as e:                                   # noqa: BLE001
@@ -508,6 +620,7 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
     selecionados = [i for i in leitura.lancamentos
                     if conta_entra(relatorio.nome_da_conta(i))]
     a_pagar, _pagos = relatorio.separar_pagos(selecionados)
+    na_etapa("baixar e ler anexos")
     brutos_ia = {} if ia is not None else None
     textos, urls_ocr, nao_lidos, qrs = baixar_textos(
         api.baixar_anexo, anexos_a_ler(a_pagar, leitura.anexos), log=log,
@@ -538,7 +651,9 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
                 i, leitura.anexos.get(str(i.get("tradePayableId"))) or [], "", ov)
             if oc_i:
                 ids_por_oc.setdefault(ia_do_dia._so_digitos(oc_i), set()).add(str(i.get("id")))
-        sem_detalhe = any(str(i.get("id")) not in (leitura.overviews or {})
+        # Só com os em aberto não se sabe se a OC tem uma parte já paga:
+        # incerta, e o papel dividido fica em "Olhe".
+        sem_detalhe = so_abertos or any(str(i.get("id")) not in (leitura.overviews or {})
                           for i in leitura.lancamentos)
         ia_do_dia.anotar_papeis(leituras_ia, a_pagar, ids_por_oc=ids_por_oc,
                                 oc_incerta=sem_detalhe)
@@ -552,8 +667,26 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
     # prova de que nada mudou.
     # A comparação é sobre a lista INTEIRA (o HTML de pessoa física e a
     # Remessa/Retorno usam `leitura.lancamentos`), e é ela que passa a valer.
+    na_etapa("conferir a lista")
+    if so_abertos and not prova_abertos.provada:
+        log("  Conferindo com a lista completa (só até provar que a rápida traz os pagos em "
+            "parte)...")
+        da_lista = {}
     de_novo = relatorio.filtrar_periodo(
-        api.listar_a_pagar(f"{ini:%Y-%m-%d}", f"{fim:%Y-%m-%d}", log=log), ini, fim, log=log)
+        api.listar_a_pagar(f"{ini:%Y-%m-%d}", f"{ate:%Y-%m-%d}", log=log, **da_lista),
+        ini, ate, log=log)
+    if so_abertos:
+        if not da_lista:
+            faltaram = prova_abertos.comparar(leitura.lancamentos, [
+                i for i in de_novo if str(i.get("id")) not in recusados])
+            if faltaram:
+                leitura.avisos.append(
+                    f"FALTAM {len(faltaram)} título(s) pago(s) em parte que a leitura rápida não "
+                    "trouxe — busque de novo antes de pagar: a próxima leitura já é a completa")
+        de_novo, _ = relatorio.separar_pagos(de_novo)
+    # Os dos dias seguintes que não são de código de barras já ficaram de
+    # fora: não são "novos criados durante a leitura".
+    de_novo = [i for i in de_novo if str(i.get("id")) not in recusados]
     leitura.lancamentos, alterados, sairam, entraram = alterados_durante_a_leitura(
         leitura.lancamentos, de_novo)
     leitura.alterados = alterados
@@ -590,7 +723,8 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
                           for i in sairam[:5])
         leitura.avisos.append(
             f"{len(sairam)} lançamento(s) saiu(saíram) do período durante a leitura "
-            f"(vencimento mudou ou foi excluído) e ficaram de fora: {nomes}")
+            f"({'pago, ' if so_abertos else ''}vencimento mudou ou foi excluído) "
+            f"e ficaram de fora: {nomes}")
     if entraram:
         leitura.avisos.append(
             f"{len(entraram)} lançamento(s) novo(s) criado(s) no ERP durante a leitura "
@@ -608,6 +742,7 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
         alterados_na_leitura=alterados, contas_escolhidas=escolhidas,
         leituras_ia=leituras_ia,
         adiantar_de=fim if leitura.adiantados else None)
+    na_etapa("parcelas")
     # Sem título lido nada divide, e as linhas candidatas continuam com o
     # status "vários boletos": é por ele que se sabe QUAIS títulos ler.
     entradas.titulos_erp = ler_titulos_no_erp(
@@ -630,6 +765,7 @@ def ler_pagamentos(api, ini, fim, *, abrir_historico, carregar_mapas,
     if cancelar():
         leitura.interrompida = True
         return leitura
+    na_etapa("apurar")
     leitura.entradas = entradas
     leitura.resultado = confirmacao.remontar(entradas)
     leitura.avisos.extend(boletos_somados.avisos(leitura.resultado))

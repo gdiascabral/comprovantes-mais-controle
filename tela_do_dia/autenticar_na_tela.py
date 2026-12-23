@@ -201,7 +201,7 @@ class AutenticarNaTela:
                                 hoje=_hoje())
             self.q.put(("pronto", aut))
         except Exception as e:                               # noqa: BLE001
-            self.q.put(("falhou", f"[!] Autenticar no banco: {e!r}"))
+            self.q.put(("parou", e))
         finally:
             self.q.put(("fim", None))
 
@@ -236,6 +236,12 @@ class AutenticarNaTela:
                     self.tela._log(resumo({k: v for k, v in valor.items()}))
                 elif tipo == "falhou":
                     self.tela._log(valor)
+                elif tipo == "parou":
+                    # Só no Registro a falha passava batida: o botão voltava ao
+                    # normal como se tivesse dado certo (23/12/2026).
+                    self.tela._log(f"[!] Autenticar no banco: {valor!r}")
+                    messagebox.showwarning(TITULO, widgets.recado_de_erro(
+                        valor, "Autenticar no banco parou antes do fim. Nada foi marcado por causa disto."))
                 elif tipo == "qr":
                     self.tela._log(f"  Inter {valor}: escaneie o QR Code no Chrome que abriu.")
                     self.b.configure(text=f"QR do Inter: {valor}…")

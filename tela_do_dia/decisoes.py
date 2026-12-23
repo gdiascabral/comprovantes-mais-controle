@@ -465,13 +465,39 @@ def busca_do_dia(txt_ini: str, txt_fim: str, sugerido, hoje):
         return sugerir_periodo(hoje), None
     ini, fim = _data(atual[0], "DE"), _data(atual[1], "ATÉ")
     ini, fim = min(ini, fim), max(ini, fim)
-    dias = (fim - ini).days + 1
+    # O teto vale para cada lado de hoje (23/12/2026): "vencidos do mês +
+    # adiantar até o dia 3" dava 41 dias e era recusado.
+    dias = (min(fim, hoje) - ini).days + 1
     if dias > MAXIMO_DE_DIAS:
         raise ValueError(f"O período tem {dias} dias; o máximo é {MAXIMO_DE_DIAS} dias. "
                          "Para mais, busque em partes.")
+    if (fim - hoje).days > MAXIMO_DE_DIAS:
+        raise ValueError(f"Dá para adiantar boletos até {MAXIMO_DE_DIAS} dias à frente: o ATÉ "
+                         f"máximo hoje é {hoje + _um_dia() * MAXIMO_DE_DIAS:%d/%m/%Y}.")
     if fim > hoje:
         return Periodo(min(ini, hoje), hoje), fim
     return Periodo(ini, fim), None
+
+
+#: A aba PF paga à mão, pelo QR e pelo código da tela: nada vai sozinho ao
+#: banco. Por isso lê vencidos antigos e os próximos dias juntos (Gustavo,
+#: 23/12/2026: 01/11/2026 a 03/01/2027, filtrando por data no HTML).
+MAXIMO_DE_DIAS_PF = 92
+
+
+def periodo_das_pf(txt_ini: str, txt_fim: str, hoje):
+    """O período do HTML das PF: DE e ATÉ como escritos (invertidos, troca),
+    com o ATÉ no máximo `MAXIMO_DE_DIAS` à frente."""
+    from conciliacao.models import Periodo
+    ini, fim = _data((txt_ini or "").strip(), "DE"), _data((txt_fim or "").strip(), "ATÉ")
+    ini, fim = min(ini, fim), max(ini, fim)
+    dias = (fim - ini).days + 1
+    if dias > MAXIMO_DE_DIAS_PF:
+        raise ValueError(f"O período tem {dias} dias; o máximo é {MAXIMO_DE_DIAS_PF} dias. "
+                         "Para mais, gere em partes.")
+    if (fim - hoje).days > MAXIMO_DE_DIAS:
+        raise ValueError(f"O ATÉ máximo hoje é {hoje + _um_dia() * MAXIMO_DE_DIAS:%d/%m/%Y}.")
+    return Periodo(ini, fim)
 
 
 def campos_de_outro_dia(atuais, escritos, dia_escrito, hoje) -> bool:
@@ -610,12 +636,14 @@ class LeituraGuardada:
     pronta_em: object            # datetime do fim da leitura dos pagamentos
 
 
-def guardada_que_serve(guardada, periodo, agora):
+def guardada_que_serve(guardada, periodo, agora, adiantar_ate=None):
     """A `guardada` se dá para continuar dela, senão None: o mesmo período,
     do mesmo dia e com no máximo `VALIDADE_DA_GUARDADA_MIN` minutos. Relógio
     que voltou atrás também não serve."""
     if guardada is None or guardada.periodo != periodo:
         return None
+    if getattr(guardada.leitura, "adiantar_ate", None) != adiantar_ate:
+        return None                      # outro ATÉ futuro = outros boletos
     if guardada.pronta_em.date() != agora.date():
         return None
     idade = (agora - guardada.pronta_em).total_seconds()
@@ -723,3 +751,43 @@ def gravar_dias_em_aberto(base, dias, chave: str = "dias_em_aberto") -> None:
         (base / ARQ_PREFERENCIAS_DO_DIA).write_text(json.dumps(dados), encoding="utf-8")
     except OSError:
         pass
+
+
+# ------------------------------------------------- onde a leitura está
+class Andamento:
+    """O rodapé da leitura longa: "Etapa 2 de 7 · anexos e detalhes · 120 de
+    287 · 1 min 20 s". Antes o texto era só "Lendo... 120/287", que voltava a
+    zero a cada etapa e não dizia quanto faltava (23/12/2026).
+
+    `texto()` é "" quando não há etapa correndo: aí vale o status de sempre."""
+
+    def __init__(self, etapas, relogio=None):
+        import time as _t
+        self._etapas, self._relogio = tuple(etapas), relogio or _t.monotonic
+        self._comeco, self._nome, self._feito = None, "", None
+
+    def ligar(self, sim) -> None:
+        self._comeco, self._nome, self._feito = (self._relogio() if sim else None), "", None
+
+    def etapa(self, nome) -> None:
+        self._nome, self._feito = nome, None
+
+    def feito(self, quantos, total) -> None:
+        self._feito = (quantos, total)
+
+    def texto_livre(self, _texto) -> None:
+        """Um status escrito à mão ("Lendo os saldos...") encerra a etapa."""
+        self._nome, self._feito = "", None
+
+    def texto(self) -> str:
+        if self._comeco is None or not self._nome:
+            return ""
+        partes = []
+        if self._nome in self._etapas:
+            partes.append(f"Etapa {self._etapas.index(self._nome) + 1} de {len(self._etapas)}")
+        partes.append(self._nome)
+        if self._feito and self._feito[1]:
+            partes.append(f"{self._feito[0]} de {self._feito[1]}")
+        seg = int(self._relogio() - self._comeco)
+        partes.append(f"{seg // 60} min {seg % 60:02d} s" if seg >= 60 else f"{seg} s")
+        return " · ".join(partes)

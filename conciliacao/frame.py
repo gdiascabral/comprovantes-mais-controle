@@ -174,6 +174,8 @@ class ConciliacaoFrame(ttk.Frame):
                     self.b1.configure(state=valor)
                     self.b_stop.configure(
                         state="disabled" if valor == "normal" else "normal")
+                elif tipo == "falhou":
+                    widgets.registrar_atividade("con", "Painel de saldo", "erro", valor)
                 elif tipo == "pronto":
                     self.ultimo_arquivo = valor
                     self.b_abrir.configure(state="normal")
@@ -306,6 +308,11 @@ class ConciliacaoFrame(ttk.Frame):
         if self.anx.avisar_se_ocupado("a Conciliação Diária", aba=self):
             return
         self._parar.clear()
+        # A planilha de antes sai da mão: se esta geração falhar, "Abrir a
+        # planilha" mostraria os números velhos como se fossem estes.
+        self.ultimo_arquivo = None
+        self.b_abrir.configure(state="disabled")
+        self.b_pasta.configure(state="disabled")
         self.q.put(("botoes", "disabled"))
         self.q.put(("ocupado", True))
         self.worker = self.anx.submeter("Controle de saldo pgtos", self._t_gerar,
@@ -394,9 +401,11 @@ class ConciliacaoFrame(ttk.Frame):
             self._log("A PLANILHA NÃO FOI GERADA")
             self._log(str(e))
             self.q.put(("status", "Não gerei a planilha — veja o motivo acima."))
+            self.q.put(("falhou", "não gerou a planilha"))
         except Exception as e:                              # noqa: BLE001
-            self._log(f"[!] {e}")
-            self.q.put(("status", "A conciliação parou por um erro."))
+            self._log("\n[!] " + widgets.recado_de_erro(e, "A planilha não foi gerada."))
+            self.q.put(("status", "Parou por um erro — o que fazer está no Registro."))
+            self.q.put(("falhou", "parou por um erro"))
         finally:
             self.q.put(("ocupado", False))
             self.q.put(("botoes", "normal"))

@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
-from . import html_pagamentos, nivel, ocr_boleto, qr_pix
+from . import html_pagamentos, modelos_html, nivel, ocr_boleto, qr_pix
 from . import regras_pagamento as regras
 
 ARQ_REGRAS_PF = "regras_pf.json"
@@ -678,7 +678,7 @@ def gravar(resultado, lancamentos, pasta: Path, ini: date, fim: date, *, regras_
                   len(sep.fora), len(recolhidos))
 
 
-MODELO = r'''<!doctype html>
+MODELO = modelos_html.com_filtro(r'''<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pagamentos PF e Moura Dantas</title>
@@ -764,7 +764,7 @@ details > summary { cursor:pointer; font-weight:600 }
 .semcod { color:var(--bad); font-weight:600 }
 details.conferir { margin:0; border:1px dashed var(--at); background:var(--atbg) }
 details.conferir > summary { color:var(--at) }
-</style></head><body><div class="wrap">
+/*FILTRO_CSS*/</style></head><body><div class="wrap">
 <h1>Pagamentos PF e Moura Dantas</h1>
 <p class="sub">Vencimentos de __PERIODO__ em aberto no Mais Controle. Contas lidas: __CONTAS_LIDAS__. Boletos do maior para o menor, depois Pix. Escaneie pelo celular; no Pix montado pela chave, confira o nome que o banco mostra antes de confirmar.</p>
 <div class="resumo">
@@ -775,6 +775,7 @@ details.conferir > summary { color:var(--at) }
   <div class="filtro" data-filtro="pagos" role="button" tabindex="0">Marcados como pagos<b id="pagos">0 · R$ 0,00</b></div>
   <div class="baixas">Para a baixa no ERP:<button type="button" id="exportar">Baixar lista das baixas</button><button type="button" id="copiarBaixas">Copiar lista</button></div>
 </div>
+<!--FILTRO_HTML-->
 __BOTAO_RE__
 <ul class="porconta" id="porconta">__POR_CONTA__</ul>
 <p id="avisoFiltro" hidden></p>
@@ -795,6 +796,7 @@ __CARDS_RE__
   <div class="acoes"><button type="button" id="mCancelar">Cancelar</button><button type="button" class="ok" id="mOk">Confirmar</button></div>
 </div></div>
 <script>
+/*FILTRO_JS*/
 const K = __STORAGE__;
 const CONTAS = __CONTAS__;
 let marcas = {};
@@ -907,13 +909,17 @@ document.addEventListener("keydown", ev => { if (ev.key === "Escape") { Z.classN
 function resumo() {
   const lista = document.getElementById("lista");
   let nb = 0, cb = 0, np = 0, cp = 0, na = 0; const porConta = {};
+  let todos = 0;
   lista.querySelectorAll(".card").forEach(card => {
     const c = +card.dataset.centavos;
+    todos++;
+    if (!noPeriodo(card.dataset.venc)) return;
     if (card.dataset.grupo === "BOLETO") { nb++; cb += c; } else { np++; cp += c; }
     if (card.dataset.atencao === "1") na++;
     const pc = porConta[card.dataset.conta] || (porConta[card.dataset.conta] = [0, 0]);
     pc[0]++; pc[1] += c;
   });
+  fdTexto(nb + np, todos, brl(cb + cp), fdLigado() ? " O «já paguei» e a lista das baixas continuam com todos." : "");
   document.getElementById("rBol").textContent = nb + " · R$ " + brl(cb);
   document.getElementById("rPix").textContent = np + " · R$ " + brl(cp);
   document.getElementById("rTot").textContent = (nb + np) + " · R$ " + brl(cb + cp);
@@ -970,9 +976,9 @@ const NOMES_FILTRO = { boleto: "boletos", pix: "Pix", atencao: "com atenção", 
 function filtrar() {
   let n = 0;
   document.querySelectorAll("#lista .card, #reembolsos .card").forEach(c => {
-    const ok = !filtro || (filtro === "boleto" && c.dataset.grupo === "BOLETO") ||
+    const ok = noPeriodo(c.dataset.venc) && (!filtro || (filtro === "boleto" && c.dataset.grupo === "BOLETO") ||
       (filtro === "pix" && c.dataset.grupo !== "BOLETO") || (filtro === "atencao" && c.dataset.atencao === "1") ||
-      (filtro === "pagos" && !!marcas[c.dataset.id]);
+      (filtro === "pagos" && !!marcas[c.dataset.id]));
     c.classList.toggle("oculto", !ok); if (ok) n++;
   });
   document.querySelectorAll(".resumo div.filtro").forEach(d => d.classList.toggle("ativo", !!filtro && d.dataset.filtro === filtro));
@@ -1001,4 +1007,5 @@ if (TOG) {
 }
 arrumar();
 contar();
-</script></body></html>'''
+fdLigar(() => { resumo(); filtrar(); });
+</script></body></html>''')

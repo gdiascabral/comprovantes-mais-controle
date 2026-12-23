@@ -754,6 +754,7 @@ def main():
                          aba_anx.ocupado()),
                 # ...o do Sicoob, que é processo e login à parte...
                 lambda: ("ext", aba_ext.ocupado()),
+                lambda: ("bxc", aba_bxc.ocupado()),
                 lambda: ("dia", aba_dia.sicoob_ocupado()),
                 lambda: ("cdi", aba_cdi.sicoob_ocupado()),
                 # ...e o do portal do escritório, pelo mesmo motivo
@@ -806,6 +807,11 @@ def main():
         # ali é para o diálogo, não para a aba atrás dele. O caminho do widget
         # no Tk é hierárquico, e conferi-lo é o teste exato de "está dentro".
         if quadro is None or not str(foco).startswith(f"{quadro}."):
+            return
+        # Janela `Toplevel(aba)` tem o caminho DENTRO do da aba: o Enter no
+        # campo "Motivo" do Painel do dia disparava uma busca nova por trás e
+        # jogava fora o que estava apurado (23/12/2026).
+        if foco.winfo_toplevel() is not root:
             return
         # `acao_enter` quando a aba quer nomear o que o Enter faz (nos Aportes
         # é "adicionar à lista", e não o passo 1, que fala com o ERP); senão

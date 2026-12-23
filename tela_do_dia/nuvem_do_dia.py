@@ -27,6 +27,8 @@ class LidoDaNuvem:
     nomes_curtos: dict = field(default_factory=dict)
     lista_anterior: list = field(default_factory=list)
     erro: str = ""
+    #: Respondidos "Pago" com o título ainda aberto (`agendados.pagos_sem_baixa`).
+    pagos_sem_baixa: list = field(default_factory=list)
     avisos: list = field(default_factory=list)
     #: Hora (HH:MM) da leitura do ERP desta busca; a tela a põe ("" = sem).
     lido_em: str = ""
@@ -57,7 +59,13 @@ def _envio_deste_agendamento(envio, agendado):
         return None
 
 
-def ler(nuvem, dia, hoje, *, api=None, registro=None, log=print) -> LidoDaNuvem:
+def ler(nuvem, dia, hoje, *, api=None, registro=None, log=print,
+        recem_lidos=(), em_aberto=()) -> LidoDaNuvem:
+    """`recem_lidos`: os lançamentos que a leitura desta MESMA busca acabou de
+    trazer. O agendado que está neles não é relido no ERP (23/12/2026: as
+    janelas custavam mais de 2 min); só os que faltam, quase sempre já pagos.
+    `em_aberto`: os títulos da leitura que está na tela, mesmo a guardada, para
+    achar o respondido "Pago" que segue sem baixa."""
     if nuvem is None:
         return LidoDaNuvem(Conferencia(), erro="sem sessão na nuvem — entre de novo no app")
     try:
@@ -66,12 +74,16 @@ def ler(nuvem, dia, hoje, *, api=None, registro=None, log=print) -> LidoDaNuvem:
         abertos = [ag.Agendado.de_linha(x) for x in nuvem.agendados_em_aberto()]
         respostas = [ag.Resposta.de_linha(x) for x in nuvem.respostas([a.id for a in abertos])]
         nomes, anterior = nuvem.nomes_curtos(), nuvem.lista_anterior(dia)
+        sem_baixa = ag.ler_pagos_sem_baixa(nuvem, em_aberto)
     except Exception as e:                                   # noqa: BLE001
         return LidoDaNuvem(Conferencia(), erro=f"não li a nuvem ({e})")
     ultimas = ag.ultima_resposta(respostas)
     pend = ag.pendentes(abertos, respostas)
     avisos, titulos, relido, existe = [], {}, False, {}
-    janelas = ag.janelas_de_releitura(pend)
+    agora = {str(i.get("id")): i for i in recem_lidos or () if i.get("id")}
+    conhecidos = {a.lancamento_id: agora[a.lancamento_id] for a in pend
+                  if a.lancamento_id and a.lancamento_id in agora}
+    janelas = ag.janelas_de_releitura([a for a in pend if a.lancamento_id not in conhecidos])
     if janelas and api is not None:
         try:
             # Janelas curtas, uma em volta de cada data (medido em
@@ -81,10 +93,13 @@ def ler(nuvem, dia, hoje, *, api=None, registro=None, log=print) -> LidoDaNuvem:
             for ini, fim in janelas:
                 itens = api.listar_a_pagar(f"{ini:%Y-%m-%d}", f"{fim:%Y-%m-%d}", log=log) or ()
                 titulos.update({str(i.get("id")): i for i in itens if i.get("id")})
+            titulos.update(conhecidos)
             relido = True
         except Exception as e:                               # noqa: BLE001
             titulos = {}
             avisos.append(f"não reli os títulos agendados no ERP ({e}): nada foi pré-marcado")
+    elif conhecidos and not janelas:
+        titulos, relido = dict(conhecidos), True
     elif janelas:
         avisos.append("sem a sessão do ERP: os títulos agendados não foram relidos")
     faltam = sorted({a.lancamento_id for a in pend if a.lancamento_id
@@ -115,7 +130,7 @@ def ler(nuvem, dia, hoje, *, api=None, registro=None, log=print) -> LidoDaNuvem:
             sit = ag.Situacao("atencao", "não consegui ler o título no ERP — responda")
             avisos.append(f"título {a.lancamento_id or a.alvo} ilegível no ERP ({e}): sem pré-marca")
         linhas.append((a, sit, ultimas.get(a.id)))
-    return LidoDaNuvem(conf, de_hoje, linhas, nomes, anterior, "", avisos,
+    return LidoDaNuvem(conf, de_hoje, linhas, nomes, anterior, "", sem_baixa, avisos,
                        titulos=titulos, envios=envios_de, relido=relido, existe=existe)
 
 

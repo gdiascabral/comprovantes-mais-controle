@@ -1490,11 +1490,15 @@ class SepararFrame(ttk.Frame):
                         self.barra_exec.progresso(feitas, total)
                         self.lbl_status.config(text="Processando as páginas…")
                 else:
-                    self.barra_exec.terminou("Concluído.")
+                    estado, fatal = m or ("ok", "")
+                    self.barra_exec.terminou(
+                        {"erro": "Terminou com erro — veja o Registro.",
+                         "atencao": "Concluído com avisos — veja o Registro."}
+                        .get(estado, "Concluído."))
                     self.btn.config(state="normal")
                     widgets.registrar_atividade(
-                        "sep", "Separar e Renomear", "ok",
-                        str(self._resumo or "concluído")[:120])
+                        "sep", "Separar e Renomear", estado,
+                        str(fatal or self._resumo or "concluído")[:120])
         except queue.Empty:
             pass
         except Exception as e:                              # noqa: BLE001
@@ -1544,15 +1548,22 @@ class SepararFrame(ttk.Frame):
             import time as _t
             inicio = _t.time()
             self._log(f"⏱ Início: {_t.strftime('%H:%M:%S')}")
+            estado, fatal = "ok", ""
             try:
-                processar(entrada, saida, self._log, modelo,
-                          progresso=lambda f, t: self.fila.put(("prog", (f, t))),
-                          parar=self._parar.is_set)
+                gerados, erros = processar(
+                    entrada, saida, self._log, modelo,
+                    progresso=lambda f, t: self.fila.put(("prog", (f, t))),
+                    parar=self._parar.is_set)
+                if erros:
+                    estado = "atencao" if gerados else "erro"
+                elif self._parar.is_set():
+                    estado = "atencao"
             except Exception as ex:
                 self._log("ERRO FATAL: " + str(ex))
+                estado, fatal = "erro", f"parou por erro: {ex}"
             self._log(f"⏱ Fim: {_t.strftime('%H:%M:%S')} — tempo total: "
                       f"{_fmt_dur(_t.time() - inicio)}")
-            self.fila.put(("fim", None))
+            self.fila.put(("fim", (estado, fatal)))
         self._thread = threading.Thread(target=work, daemon=True,
                                         name="separar-renomear")
         self._thread.start()

@@ -29,9 +29,84 @@ quatro mudanças:
 Removível junto com o `html_pagamentos.py` — ver o docstring dele.
 """
 
+#: O filtro por vencimento (Gustavo, 23/12/2026), igual nas três páginas. Só
+#: esconde: não apaga marca, seleção nem exclusão, e NÃO é guardado — reabrir a
+#: página mostra tudo, para um filtro esquecido não esconder o que falta pagar.
+#: Linha sem vencimento (aporte, movimento) aparece sempre.
+FILTRO_CSS = '''
+  .fdata{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px;padding:10px 12px;border:1px solid #c7ccd4;border-radius:10px;background:#fff;color:#1c1e21;font-size:13px}
+  .fdata.ligado{border-color:#1d4ed8;box-shadow:0 0 0 1px #1d4ed8 inset}
+  .fdata label{display:inline-flex;gap:6px;align-items:center}
+  .fdata input[type=date]{font:inherit;min-height:36px;padding:4px 8px;border:1px solid #c7ccd4;border-radius:8px;background:#fff;color:#1c1e21;color-scheme:light}
+  .fdata button{font:inherit;min-height:36px;padding:4px 12px;border:1px solid #c7ccd4;border-radius:8px;background:#fff;color:#1c1e21;cursor:pointer}
+  .fdata button:hover{background:#eef2ff}
+  .fdata button[aria-pressed="true"]{background:#1d4ed8;border-color:#1d4ed8;color:#fff}
+  .fdata input:focus-visible,.fdata button:focus-visible{outline:2px solid #1d4ed8;outline-offset:2px}
+  .fdata .fd-txt{flex-basis:100%;color:#4b5563}
+  .fdata.ligado .fd-txt{color:#1d4ed8;font-weight:600}
+  .fora-data{display:none !important}
+'''
+
+FILTRO_HTML = '''<div class="fdata" id="fdata" role="group" aria-label="Filtrar por vencimento">
+    <b>Vencimento</b>
+    <label>de <input type="date" id="fdDe"></label>
+    <label>até <input type="date" id="fdAte"></label>
+    <button type="button" data-fd="vencidos">Vencidos</button>
+    <button type="button" data-fd="hoje">Hoje</button>
+    <button type="button" data-fd="proximos">Próximos</button>
+    <button type="button" data-fd="tudo">Tudo</button>
+    <span class="fd-txt" id="fdTxt" aria-live="polite"></span>
+  </div>'''
+
+FILTRO_JS = '''
+// ---- filtro por vencimento: so esconde, e nao e guardado ----
+const FD = {de: '', ate: '', aoMudar: null};
+function fdSoma(dias){ const d = new Date(); d.setDate(d.getDate() + dias);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function fdLigado(){ return !!(FD.de || FD.ate); }
+// iso = "aaaa-mm-dd"; sem vencimento aparece sempre.
+function noPeriodo(iso){ return !iso || ((!FD.de || iso >= FD.de) && (!FD.ate || iso <= FD.ate)); }
+function fdTexto(naTela, todos, dinheiro, extra){
+  const inv = FD.de && FD.ate && FD.de > FD.ate;
+  document.getElementById('fdTxt').textContent = inv ? 'O DE está depois do ATÉ: confira as datas.'
+    : 'Mostrando ' + naTela + ' de ' + todos + ' · R$ ' + dinheiro
+      + (fdLigado() ? '. Os totais são só do que está na tela; o que não tem vencimento aparece sempre.' : '') + (extra || '');
+}
+function fdAtalhos(){ return {vencidos: ['', fdSoma(-1)], hoje: [fdSoma(0), fdSoma(0)], proximos: [fdSoma(1), ''], tudo: ['', '']}; }
+function fdAplicar(){
+  const atalhos = fdAtalhos();
+  document.querySelectorAll('#fdata button').forEach(b => { const a = atalhos[b.dataset.fd];
+    b.setAttribute('aria-pressed', String(a[0] === FD.de && a[1] === FD.ate)); });
+  document.getElementById('fdata').classList.toggle('ligado', fdLigado());
+  if(FD.aoMudar) FD.aoMudar();
+}
+function fdLigar(aoMudar){
+  FD.aoMudar = aoMudar;
+  const de = document.getElementById('fdDe'), ate = document.getElementById('fdAte');
+  de.value = ate.value = '';   // o navegador devolve o que estava escrito ao recarregar
+  [de, ate].forEach(c => c.addEventListener('change', () => { FD.de = de.value; FD.ate = ate.value; fdAplicar(); }));
+  document.querySelectorAll('#fdata button').forEach(b => b.addEventListener('click', () => {
+    const a = fdAtalhos()[b.dataset.fd];
+    FD.de = de.value = a[0]; FD.ate = ate.value = a[1]; fdAplicar();
+  }));
+  fdAplicar();
+}
+'''
+
+
+def com_filtro(modelo: str) -> str:
+    '''Põe o filtro no modelo, nos três pontos marcados.'''
+    for marca, texto in (("/*FILTRO_CSS*/", FILTRO_CSS), ("<!--FILTRO_HTML-->", FILTRO_HTML),
+                         ("/*FILTRO_JS*/", FILTRO_JS)):
+        if modelo.count(marca) != 1:
+            raise ValueError(f"o modelo precisa de um {marca}")
+        modelo = modelo.replace(marca, texto)
+    return modelo
+
+
 #: HTML geral: todas as contas num HTML só, com "Copiar" em cada dado de
 #: pagamento e a caixa "já paguei" que risca a linha (guardada no navegador).
-MODELO_GERAL = r'''<!doctype html>
+MODELO_GERAL = com_filtro(r'''<!doctype html>
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
@@ -194,7 +269,7 @@ MODELO_GERAL = r'''<!doctype html>
   }
   :root[data-theme="dark"] .tipo-link{background:#33224a;color:#c9a6f0;}
   :root[data-theme="dark"] .obs{color:#ffb4a8;}
-</style>
+/*FILTRO_CSS*/</style>
 </head>
 <body>
 <div class="wrap">
@@ -203,6 +278,7 @@ MODELO_GERAL = r'''<!doctype html>
 
   <button class="restorebtn" id="restoreBtn" type="button" hidden>Restaurar excluídos (<span id="restoreN">0</span>)</button>
 
+  <!--FILTRO_HTML-->
   <div id="niveis" aria-label="Linhas por nível"></div>
   <div class="summary" id="resumo">
     <table>
@@ -240,6 +316,7 @@ MODELO_GERAL = r'''<!doctype html>
 <input type="text" class="copy-source" id="copySource">
 
 <script>
+/*FILTRO_JS*/
 const DATA = __JSON__;
 const STORAGE_KEY = __STORAGE__;
 // `c.entries` sao os lancamentos; `c.aportes` (25/11/2026) os aportes,
@@ -283,6 +360,9 @@ function slug(s){ return s.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/(^-
 function formatBR(n){ return (Number(n)||0).toLocaleString('pt-BR', {minimumFractionDigits:2, maximumFractionDigits:2}); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
+// "dd/mm/aaaa" do lancamento -> "aaaa-mm-dd" (vazio = sem vencimento).
+function vencISO(e){ const m = /^(\d\d)\/(\d\d)\/(\d{4})$/.exec(e.vencimento || ''); return m ? m[3] + '-' + m[2] + '-' + m[1] : ''; }
+
 let checkedState = {};
 function lerObjeto(chave){
   try{ const v = JSON.parse(localStorage.getItem(chave) || '{}'); return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {}; }catch(e){ return {}; }
@@ -305,6 +385,7 @@ function rowKey(c, e, idx){ return e.id ? ('id:' + e.id) : (slug(c.nome) + '__' 
 function reais(centavos){ return formatBR((Number(centavos)||0) / 100); }
 
 function updateSummary(){
+  let todos = 0;
   let grandTotal = 0, grandMarked = 0, grandMarkedCount = 0, grandCount = 0;
   DATA.contas.forEach((c, ci) => {
     let total = 0, marked = 0, markedCount = 0;
@@ -312,9 +393,13 @@ function updateSummary(){
     c.lista.forEach((e, idx) => {
       const k = rowKey(c, e, idx);
       if(excluidosState[k]) return;
+      todos++;
+      if(!noPeriodo(vencISO(e))) return;
       count++; total += e.centavos; if(e.bloqueio) bloq++;
       if(checkedState[k]){ marked += e.centavos; markedCount++; }
     });
+    const secao = document.getElementById('acc-' + ci);
+    if(secao) secao.classList.toggle('fora-data', fdLigado() && !count);
     grandTotal += total; grandMarked += marked; grandMarkedCount += markedCount; grandCount += count;
     const row = document.getElementById('sumrow-' + ci);
     if(row){
@@ -325,6 +410,7 @@ function updateSummary(){
     const head = document.getElementById('acc-' + ci + '-total');
     if(head) head.textContent = 'R$ ' + reais(total);
   });
+  fdTexto(grandCount, todos, reais(grandTotal));
   const nExc = Object.keys(excluidosState).filter(k => excluidosState[k]).length;
   document.getElementById('restoreN').textContent = nExc;
   document.getElementById('restoreBtn').hidden = !nExc;
@@ -336,13 +422,14 @@ function renderNiveis(){
   if(!caixa) return;
   const soma = {PODE_PAGAR:[0,0], OLHE:[0,0], NAO_LI:[0,0]};
   DATA.contas.forEach(c => (c.entries || []).forEach(e => {
+    if(!noPeriodo(vencISO(e))) return;
     if(e.aporte) return;   // aporte nao e pagamento a conferir: fora dos tres niveis
     const k = soma[e.nivel] ? e.nivel : 'NAO_LI';
     soma[k][0] += 1; soma[k][1] += (e.centavos || 0);
   }));
   const rot = {PODE_PAGAR:'PODE PAGAR', OLHE:'OLHE', NAO_LI:'NÃO LI'};
   caixa.innerHTML = Object.keys(soma).map(k =>
-    `<button type="button" data-n="${k}" aria-pressed="false"><span class="nivel-badge nivel-${k}">${rot[k]}</span><b>${soma[k][0]}</b>linhas · R$ ${reais(soma[k][1])}</button>`).join('');
+    `<button type="button" data-n="${k}" aria-pressed="${document.body.dataset.filtro === k}"><span class="nivel-badge nivel-${k}">${rot[k]}</span><b>${soma[k][0]}</b>linhas · R$ ${reais(soma[k][1])}</button>`).join('');
   caixa.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
     const ligado = document.body.dataset.filtro === b.dataset.n;
     if(ligado) delete document.body.dataset.filtro; else document.body.dataset.filtro = b.dataset.n;
@@ -451,6 +538,7 @@ function renderAccounts(){
       if(e.vencido) tr.classList.add('row-vencida');
       if(bloq) tr.classList.add('row-bloqueada');
       tr.dataset.nivel = e.nivel || 'NAO_LI';
+      tr.dataset.venc = vencISO(e);
       const confCell = (e.conferido || []).map(([item, est]) =>
         `<span class="c-item c-${est === 'bate' ? 'bate' : est === 'diverge' ? 'diverge' : 'nao'}">${esc(item)}${est === 'bate' ? ' ✓' : est === 'diverge' ? ' ✗' : ': não conferido'}</span>`).join('');
       const nivelCell = `<span class="nivel-badge nivel-${esc(e.nivel || 'NAO_LI')}">${esc(e.nivel_rotulo || 'NÃO LI')}</span>`
@@ -560,18 +648,22 @@ document.getElementById('restoreBtn').addEventListener('click', () => {
   document.querySelectorAll('tr.row-excluida').forEach(t => t.classList.remove('row-excluida'));
   updateSummary();
 });
-renderNiveis(); renderSummary(); renderAccounts(); renderPedidos(); renderMovimentos(); updateSummary();
+renderSummary(); renderAccounts(); renderPedidos(); renderMovimentos();
+fdLigar(() => {
+  document.querySelectorAll('.tabela-conta tr[data-venc]').forEach(t => t.classList.toggle('fora-data', !noPeriodo(t.dataset.venc)));
+  renderNiveis(); updateSummary();
+});
 </script>
 </body>
 </html>
-'''
+''')
 
 
 #: HTML da conta PESSOA FISICA - APENAS LANÇAMENTO: seleção, "Gerar PDF" e o
 #: modal do texto da primeira página; o PDF sai no layout do "Relatório de
 #: Pagamentos por Vencimento" do Mais Controle, e o que foi gerado some da
 #: tela (guardado no navegador, com "Restaurar").
-MODELO_PF = r'''<!doctype html>
+MODELO_PF = com_filtro(r'''<!doctype html>
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
@@ -623,13 +715,14 @@ MODELO_PF = r'''<!doctype html>
   }
   :root[data-theme="dark"]{--bg:#15161a;--card:#1f2024;--text:#f0f1f3;--muted:#9aa0a6;--border:#2c2d32;--pix-bg:#16233f;--pix:#8fb4ff;--bol-bg:#3a2a10;--bol:#f0b25a;--sel:#173324;--accent-bg:#123726}
   :root[data-theme="dark"] th{background:#232428} :root[data-theme="dark"] .btn:hover{background:#2a2b30} :root[data-theme="dark"] .b-out{background:#333;color:#ccc}
-</style>
+/*FILTRO_CSS*/</style>
 </head>
 <body>
 <div class="wrap">
   <h1>PESSOA FÍSICA - APENAS LANÇAMENTO &middot; vencimentos de __INI_BR__ a __FIM_BR__ (pagar hoje, __HOJE_BR__)</h1>
   <div class="sub">Marque os pagamentos, clique em <b>Gerar PDF</b>, escreva o texto da primeira página (quem está pagando) e confirme. O PDF sai no layout do "Relatório de Pagamentos por Vencimento" do Mais Controle. O que for gerado some da lista (fica guardado; dá para restaurar).</div>
 
+  <!--FILTRO_HTML-->
   <div class="bar">
     <button class="btn" id="btnTodos" type="button">Selecionar todos</button>
     <button class="btn" id="btnNenhum" type="button">Limpar seleção</button>
@@ -675,6 +768,7 @@ MODELO_PF = r'''<!doctype html>
 // Tudo o que vem do app entra por aqui, como JSON — nunca colado no meio do
 // codigo. O logotipo e o rodape da empresa NAO moram no modelo (o repositorio
 // e publico): o app os le de arquivos ao lado da planilha, quando existem.
+/*FILTRO_JS*/
 const CFG = __CFG__;
 const HOJE = CFG.hoje, HOJE_BR = CFG.hoje_br, INI_BR = CFG.ini_br, FIM_BR = CFG.fim_br, PERIODO = CFG.periodo;
 const CONTA = CFG.conta;
@@ -692,7 +786,8 @@ const selecionados = new Set();
 function brl(centavos){ return "R$ " + ((Number(centavos)||0) / 100).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2}); }
 function soma(lista){ return lista.reduce((s,i)=>s+i.centavos,0); }
 function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
-function visiveis(){ return ITENS.filter(i => !removidos.has(i.id)); }
+function naLista(){ return ITENS.filter(i => !removidos.has(i.id)); }
+function visiveis(){ return naLista().filter(i => noPeriodo(i.venc)); }
 function toast(m){ const t=document.getElementById("toast"); t.textContent=m; t.classList.add("show"); clearTimeout(toast._h); toast._h=setTimeout(()=>t.classList.remove("show"),1600); }
 
 function render(){
@@ -722,6 +817,9 @@ function render(){
 function atualiza(){
   const vis = visiveis();
   const sel = vis.filter(i => selecionados.has(i.id));
+  const todos = naLista(), escondidos = todos.filter(i => selecionados.has(i.id)).length - sel.length;
+  fdTexto(vis.length, todos.length, brl(soma(vis)).slice(3),
+    escondidos ? ` ${escondidos} selecionado(s) fora destas datas não entra(m) no PDF.` : "");
   document.getElementById("kTotal").textContent = vis.length + " pagamentos · " + brl(soma(vis));
   document.getElementById("kSel").textContent = sel.length;
   document.getElementById("kSelValor").textContent = brl(soma(sel));
@@ -903,8 +1001,8 @@ function gerarPDF(sel, msg){
 // exposto para teste automatizado
 window.__gerarPDFBase64 = (ids, msg) => { const sel = ITENS.filter(i => ids.includes(i.id)); return gerarPDF(sel, msg).output("datauristring"); };
 
-render();
+fdLigar(render);
 </script>
 </body>
 </html>
-'''
+''')

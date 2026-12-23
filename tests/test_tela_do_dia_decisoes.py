@@ -324,8 +324,14 @@ def test_ate_no_futuro_adianta_e_o_dia_continua_sendo_hoje():
 
 
 def test_adiantar_tambem_respeita_31_dias():
+    """31 para cada lado de hoje (23/12/2026): o mês de vencidos mais os
+    primeiros dias do mês seguinte é o pedido normal, e dava 41 dias."""
     with pytest.raises(ValueError, match="31 dias"):
-        dc.busca_do_dia("01/10/2026", "05/11/2026", ("a", "b"), HOJE)
+        dc.busca_do_dia("01/09/2026", "05/11/2026", ("a", "b"), HOJE)
+    with pytest.raises(ValueError, match="31 dias à frente"):
+        dc.busca_do_dia("21/10/2026", "22/11/2026", ("a", "b"), HOJE)
+    periodo, ate = dc.busca_do_dia("21/09/2026", "03/11/2026", ("a", "b"), HOJE)
+    assert (periodo.inicio, periodo.fim, ate) == (date(2026, 9, 21), HOJE, date(2026, 11, 3))
 
 
 def test_periodo_de_no_maximo_31_dias():
@@ -382,6 +388,17 @@ def test_rotulo_do_periodo_diz_que_ha_adiantados():
     assert "adiantados" not in dc.periodo_na_tela(Periodo(HOJE, HOJE), HOJE)
 
 
+def test_periodo_das_pf_aceita_vencidos_antigos_e_os_proximos_dias():
+    hoje = date(2026, 12, 23)
+    p = dc.periodo_das_pf("01/11/2026", "03/01/2027", hoje)
+    assert (p.inicio, p.fim) == (date(2026, 11, 1), date(2027, 1, 3))
+    assert dc.periodo_das_pf("23/12/2026", "01/12/2026", hoje).inicio == date(2026, 12, 1)
+    with pytest.raises(ValueError, match="máximo é 92"):
+        dc.periodo_das_pf("01/01/2026", "23/12/2026", hoje)
+    with pytest.raises(ValueError, match="23/01/2027"):
+        dc.periodo_das_pf("23/12/2026", "01/02/2027", hoje)
+
+
 def test_lancamento_ja_agendado_em_outro_dia_sai_ate_a_resposta():
     from decimal import Decimal
     from types import SimpleNamespace
@@ -397,7 +414,8 @@ def test_lancamento_ja_agendado_em_outro_dia_sai_ate_a_resposta():
     vale, tirados = geracao.sem_ja_agendados(
         nuvem, [(ontem, None, None), (hoje, None, None), (sem_lanc, None, None)], HOJE)
     assert set(vale.decisoes) == {"L1"} and vale.decisoes["L1"].desmarcado
-    assert tirados == ["LOJA — R$ 10,00 — já agendado em 20/10"]
+    assert tirados == ["LOJA — R$ 10,00 — já agendado em 20/10: responda em "
+                       "Agendados a confirmar"]
     assert geracao.so_pela_tela(nuvem, vale, "L1") == "agendado"
     assert geracao.so_pela_tela(nuvem, vale, "L2") == ""
     assert geracao.sem_ja_agendados(nuvem, [], HOJE)[0] is nuvem

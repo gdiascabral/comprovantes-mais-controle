@@ -295,8 +295,8 @@ class AbaPF:
         if tela.anx.avisar_se_ocupado("o HTML das PF", aba=tela):
             return
         try:
-            periodo = dc.periodo_da_busca(self.v_ini.get(), self.v_fim.get(), ("", ""),
-                                          datetime.date.today())
+            periodo = dc.periodo_das_pf(self.v_ini.get(), self.v_fim.get(),
+                                        datetime.date.today())
         except ValueError as e:
             messagebox.showinfo("HTML das PF", str(e))
             return
@@ -357,8 +357,10 @@ class AbaPF:
                 cadastro_reembolso=reembolso.carregar(base),
                 regras_fornecedor=regras_pag.carregar_fornecedores(),
                 destacar=regras_pag.carregar_confirmar(), log=log,
-                progresso=lambda f, t: tela.q.put(("status", f"PF: lendo... {f}/{t}")),
+                progresso=lambda f, t: tela.q.put(("feito", (f, t))),
                 cancelar=tela._parar.is_set, contas_escolhidas=escolhidas,
+                prova_abertos=leitura_do_dia.ProvaDosAbertos(base),
+                na_etapa=lambda nome: tela.q.put(("etapa", nome)),
                 # Conta da aba que a lista não traz (usuário bloqueado nela)
                 # entra com aviso, em vez de sumir calada (17/12/2026).
                 contas_conhecidas=da_aba + ja_vistas,

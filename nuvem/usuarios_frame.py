@@ -19,7 +19,7 @@ from __future__ import annotations
 import queue
 import threading
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 from . import rest, usuarios
 
@@ -251,6 +251,12 @@ class UsuariosFrame(ttk.Frame):
         if not usuarios.sobraria_admin(self._lista, u.user_id,
                                        situacao="desativado"):
             self._dizer(self._sem_admin(u), erro=True)
+            return
+        if not messagebox.askyesno(
+                "Desativar usuário",
+                f"Desativar {u.como_chamar}?\n\nEssa pessoa deixa de entrar no "
+                "app até ser reativada.", default="no", icon="warning",
+                parent=self):
             return
         self._trabalhar(f"Desativando {u.como_chamar}",
                         lambda t: usuarios.desativar(t, u.user_id),

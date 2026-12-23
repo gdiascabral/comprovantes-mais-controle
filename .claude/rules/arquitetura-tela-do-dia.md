@@ -449,9 +449,10 @@ pendente** (sem resposta ou "reagendado") sai do dia
 (`geracao.sem_ja_agendados`, DESMARCAR local como a caixa dos reembolsos,
 motivo "já agendado em DD/MM…"; `so_pela_tela` recusa ação nele): o boleto
 adiantado voltava no Buscar do dia em que vence e o HTML novo não sabia do
-"já paguei". Para pagar de novo: "Não saiu…" no cartão 1. Fica de fora o
-agendado já respondido "pago" com o título ainda aberto no ERP (risco
-anterior a este PR). (3) Os campos com ATÉ futuro escritos num dia não
+"já paguei". Para pagar de novo: "Não saiu…" no cartão 1. Desde
+23/12/2026 o respondido "Pago" com o título ainda aberto no ERP TAMBÉM fica
+preso (`agendados.pagos_sem_baixa`, pela SOMA dos pagos do título), até a
+baixa entrar. (3) Os campos com ATÉ futuro escritos num dia não
 valem no seguinte (`decisoes.campos_de_outro_dia`, `_campos_adiantados`):
 o Buscar volta à sugestão de hoje. O rótulo do período diz "+ boletos
 adiantados até DD/MM". Com o ATÉ antes do dia em que os saldos foram lidos

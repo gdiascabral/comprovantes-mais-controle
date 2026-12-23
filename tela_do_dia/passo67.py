@@ -373,6 +373,8 @@ def reler_tudo(cliente, dia, anterior, lancamentos) -> LidoDaNuvem:
     abertos = [ag.Agendado.de_linha(x) for x in cliente.agendados_em_aberto()]
     respostas = [ag.Resposta.de_linha(x) for x in cliente.respostas([a.id for a in abertos])]
     nomes, lista_anterior = cliente.nomes_curtos(), cliente.lista_anterior(dia)
+    # Quem acabou de responder "Pago" não pode ver o título voltar à lista.
+    sem_baixa = ag.ler_pagos_sem_baixa(cliente, lancamentos)
     ultimas = ag.ultima_resposta(respostas)
     antes = {a.id: sit for a, sit, _r in (anterior.pendentes if anterior is not None else ())}
     lido_em = anterior.lido_em if anterior is not None else ""
@@ -392,5 +394,5 @@ def reler_tudo(cliente, dia, anterior, lancamentos) -> LidoDaNuvem:
         # Nada aqui foi lido do ERP agora: a situação é da última busca.
         provas_de[a.id] = provas_de_antes.get(a.id, lido_em)
         linhas.append((a, sit, ultimas.get(a.id)))
-    return LidoDaNuvem(conf, de_hoje, linhas, nomes, lista_anterior, "", [],
+    return LidoDaNuvem(conf, de_hoje, linhas, nomes, lista_anterior, "", sem_baixa, [],
                        lido_em=lido_em, provas_de=provas_de)

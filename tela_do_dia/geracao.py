@@ -360,19 +360,25 @@ def ids_tirados_pela_caixa(conferencia) -> frozenset:
 PREFIXO_JA_AGENDADO = "já agendado em "
 
 
-def sem_ja_agendados(conferencia, pendentes, dia):
-    """`(conferência, tirados)`: cada lançamento com agendado de um dia
-    ANTES de `dia` ainda pendente (sem resposta, ou "reagendado") ganha um
+def sem_ja_agendados(conferencia, pendentes, dia, pagos=()):
+    """`(conferência, tirados)`: cada lançamento com agendado de OUTRO dia
+    (antes ou depois de `dia`, que pode ser um ATÉ no passado) ainda pendente (sem resposta, ou "reagendado") ganha um
     DESMARCAR local, como a caixa dos reembolsos — some do a pagar, da
     planilha, do HTML, da remessa e do "Marcar agendados", nada vai à
     nuvem. Para pagar de novo, responde-se "Não saiu…" no cartão
-    "Agendados a confirmar" e busca-se de novo."""
+    "Agendados a confirmar" e busca-se de novo.
+
+    `pagos`: os respondidos "Pago" que seguem sem baixa no ERP
+    (`agendados.pagos_sem_baixa`), de qualquer dia, o de hoje inclusive: o
+    dinheiro já saiu. Saem pelo mesmo caminho; voltam sozinhos
+    quando não houver mais dúvida (a baixa entra)."""
     decisoes = conferencia.decisoes
     alvos = {}
-    for item in pendentes or ():
+    ja_pagos = {id(a) for a in pagos or ()}
+    for item in (*(pendentes or ()), *(pagos or ())):
         a = item[0] if isinstance(item, tuple) else item
         ident = str(getattr(a, "lancamento_id", "") or "")
-        if not ident or a.dia >= dia or ident in alvos:
+        if not ident or ident in alvos or (a.dia == dia and id(a) not in ja_pagos):
             continue
         d = decisoes.get(ident)
         if d is not None and d.desmarcado:
@@ -382,11 +388,15 @@ def sem_ja_agendados(conferencia, pendentes, dia):
         return conferencia, []
     base = max((e.id for e in conferencia.eventos), default=0)
     extra = tuple(cf.Evento(id=base + 1 + i, alvo=ident, conta="", acao=cf.DESMARCAR,
-                            motivo=f"{PREFIXO_JA_AGENDADO}{a.dia:%d/%m} — responda em "
-                                   "«Agendados a confirmar» (Não saiu… para pagar de novo)")
+                            motivo=f"{PREFIXO_JA_AGENDADO}{a.dia:%d/%m}" + (
+                                " e respondido «Pago» — falta a baixa no ERP"
+                                if id(a) in ja_pagos else " — responda em "
+                                "«Agendados a confirmar» (Não saiu… para pagar de novo)"))
                   for i, (ident, a) in enumerate(alvos.items()))
     tirados = [f"{a.favorecido or '?'} — {html_pagamentos.reais(a.valor)} — "
-               f"já agendado em {a.dia:%d/%m}" for a in alvos.values()]
+               f"já agendado em {a.dia:%d/%m}"
+               + (" e respondido «Pago»: dê a baixa no ERP" if id(a) in ja_pagos
+                  else ": responda em Agendados a confirmar") for a in alvos.values()]
     return replace(conferencia, eventos=tuple(conferencia.eventos) + extra), tirados
 
 

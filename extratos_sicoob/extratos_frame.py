@@ -189,9 +189,10 @@ class ExtratosSicoobFrame(ttk.Frame):
                 elif tipo == "pasta_pronta":
                     self.ultima_pasta = valor
                     self.b_abrir.configure(state="normal")
+                elif tipo == "atividade":
+                    estado, detalhe = valor
                     widgets.registrar_atividade(
-                        "ext", "Extratos do mês", "ok",
-                        str(self.lbl.cget("text"))[:120])
+                        "ext", "Extratos do mês", estado, detalhe[:120])
                 elif tipo == "confirmar_pastas":
                     self._confirmar_pastas(valor)
         except queue.Empty:
@@ -308,6 +309,7 @@ class ExtratosSicoobFrame(ttk.Frame):
                 self._log("\nTodas as pastas já existem — nada a criar.")
                 self.q.put(("status", "Pastas já estavam prontas."))
                 self.q.put(("pasta_pronta", sp.caminho_do_mes(self.mapa, ano, mes)))
+                self.q.put(("atividade", ("ok", "Pastas já estavam prontas.")))
                 return
             self.q.put(("confirmar_pastas", (plano, novas, ano, mes)))
         except Exception as e:                              # noqa: BLE001
@@ -405,12 +407,16 @@ class ExtratosSicoobFrame(ttk.Frame):
                 self.q.put(("progresso", (total, total)))
 
             self.q.put(("pasta_pronta", sp.caminho_do_mes(self.mapa, ano, mes)))
-            self.q.put(("status",
-                        f"{len(rel.completos)}/{total} contas completas "
-                        f"em {_fmt_dur(time.time() - inicio)}."))
+            resumo = (f"{len(rel.completos)}/{total} contas completas "
+                      f"em {_fmt_dur(time.time() - inicio)}.")
+            self.q.put(("status", resumo))
+            estado = ("ok" if len(rel.completos) == total else
+                      "atencao" if rel.completos or self._parar.is_set() else "erro")
+            self.q.put(("atividade", (estado, resumo)))
         except Exception as e:                              # noqa: BLE001
             self._log(f"[!] {e}")
             self.q.put(("status", "O download parou por um erro."))
+            self.q.put(("atividade", ("erro", f"O download parou por um erro: {e}")))
         finally:
             self.q.put(("botoes", "normal"))
 
@@ -432,9 +438,16 @@ class ExtratosSicoobFrame(ttk.Frame):
             feitos = sum(1 for r in resultados if r.caminho)
             self.q.put(("pasta_pronta", sp.caminho_do_mes(self.mapa, ano, mes)))
             self.q.put(("status", f"{feitos} arquivo(s) .zip gerados."))
+            vazias = sum(len(r.pastas_vazias) for r in resultados)
+            estado = ("erro" if not feitos else
+                      "atencao" if vazias or feitos < len(resultados) else "ok")
+            self.q.put(("atividade", (
+                estado, f"{feitos} arquivo(s) .zip gerados"
+                + (f" · {vazias} pasta(s) vazia(s)" if vazias else ""))))
         except Exception as e:                              # noqa: BLE001
             self._log(f"[!] {e}")
             self.q.put(("status", "Não consegui compactar."))
+            self.q.put(("atividade", ("erro", f"Não consegui compactar: {e}")))
         finally:
             self.q.put(("botoes", "normal"))
 

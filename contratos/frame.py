@@ -252,10 +252,10 @@ class ContratosFrame(ttk.Frame):
                 elif tipo == "pasta":
                     self.ultima_pasta = val
                     self.b_abrir.config(state="normal" if val else "disabled")
-                    if val:
-                        widgets.registrar_atividade(
-                            "ctr", "Arquivar contratos", "ok",
-                            str(self.lbl.cget("text"))[:120])
+                elif tipo == "atividade":
+                    estado, detalhe = val
+                    widgets.registrar_atividade(
+                        "ctr", "Arquivar contratos", estado, detalhe[:120])
                 elif tipo == "resolver":
                     # Recado do download que roda na thread do navegador. Vai
                     # para a janela se ela ainda estiver aberta; senão, para o
@@ -608,9 +608,16 @@ class ContratosFrame(ttk.Frame):
                 self.q.put(("pasta", caminho.parent))
             self.q.put(("status", f"Concluído em "
                                   f"{_fmt_dur(time.time() - comeco)}."))
+            parado = self._parar.is_set()
+            estado = ("erro" if retidos and not arquivados else
+                      "atencao" if retidos or parado else "ok")
+            self.q.put(("atividade", (
+                estado, f"{len(arquivados)} arquivado(s), {len(retidos)} retido(s)"
+                + (" · interrompido" if parado else ""))))
         except Exception as e:
             self._log(f"[!] {e}")
             self.q.put(("status", "O arquivamento parou por um erro."))
+            self.q.put(("atividade", ("erro", f"O arquivamento parou por um erro: {e}")))
         finally:
             self.q.put(("botoes", (True, bool(self.achados))))
 

@@ -144,7 +144,7 @@ def _diag_padrao(msg: str) -> None:
 
 
 def ler_saldos(config, api, *, central_ligado=None, logar=None, esquecer=None,
-               log=print, diag=None):
+               log=print, diag=None, aba_primeiro=False):
     """Contas ativas com saldo, só pelo Chrome do app.
 
     Erro do ERP vira `ErpError`, nunca saldo zero. Conta sem saldo no lote
@@ -163,12 +163,21 @@ def ler_saldos(config, api, *, central_ligado=None, logar=None, esquecer=None,
     Registro (28/10/2026): quando a sessão tinha caído e o relogin resolveu
     (o login principal dentro da `SessaoPelaPagina`, ou a 2ª tentativa), a
     linha é `RELOGIN`, em português; o erro cru da 1ª vai ao diagnóstico.
+
+    `aba_primeiro` (as telas do dia, 23/12/2026): a aba que ACABOU de ler os
+    pagamentos vem antes de abrir outra. Abrir a outra falhava quase todo dia
+    e custava ~2 minutos de espera até cair nesta mesma aba.
     """
     central_ligado = central_ligado or erp_sessao.central_ligado
     logar = logar or _logar_pela_pagina
     esquecer = esquecer or erp_sessao.esquecer_central
     diag = diag or _diag_padrao
     if central_ligado():
+        if aba_primeiro:
+            contas = _contas_pela_aba_do_robo(config, api, diag)
+            if contas:
+                log(PELA_ABA_DO_ROBO)
+                return contas
         sessao = None
         try:
             sessao = logar(config, log=log)
@@ -239,7 +248,7 @@ def contas_de_hoje(pasta, hoje: _dt.date) -> list[ErpAccount]:
 def ler_e_guardar(config, api, *, log=print):
     """`ler_saldos` e, dando certo, a lista de contas guardada para o dia.
     Falha ao guardar vai ao diagnóstico e não derruba a leitura."""
-    contas = ler_saldos(config, api, log=log)
+    contas = ler_saldos(config, api, log=log, aba_primeiro=True)
     try:
         guardar_contas(contas, util.pasta_base(), _dt.date.today())
     except Exception as e:                                    # noqa: BLE001

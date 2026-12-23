@@ -287,6 +287,10 @@ def estado_anexo(att: dict, paid_id: str) -> str:
     return COM_ANEXO if n > 0 else SEM_ANEXO
 
 
+#: Parâmetro da tela que identifica a empresa/unidade (ou a ordem, sem a qual
+#: uma página repete linha da outra), e não um filtro.
+_DA_ORGANIZACAO = re.compile(r"organi[sz]ation|company|tenant|^sort$", re.I)
+
 #: O que a TELA pode ter deixado filtrado, e esta leitura precisa neutro.
 #:
 #: `_consulta_pagos` herda tudo o que não está na lista de exclusão — e a tela
@@ -495,7 +499,8 @@ class MCApi:
             return self.page.evaluate(js, args)
 
     # ------------------------------------------------------------ pagos
-    def _consulta_pagos(self, filtros: list[tuple[str, str]]) -> tuple[str, dict]:
+    def _consulta_pagos(self, filtros: list[tuple[str, str]],
+                        herdar=True) -> tuple[str, dict]:
         """A URL da lista de pagamentos capturada, com os filtros do app no
         lugar dos que vieram na requisição da tela.
 
@@ -507,7 +512,11 @@ class MCApi:
 
         Todo parâmetro que o chamador manda em `filtros` ganha do que veio na
         requisição: herdar é o padrão, mas o que ele pediu por escrito é
-        decisão dele, e sem isto o mesmo nome sairia duas vezes na query."""
+        decisão dele, e sem isto o mesmo nome sairia duas vezes na query.
+
+        `herdar=False` herda só o que diz QUAL empresa ou unidade
+        (`_DA_ORGANIZACAO`); filtro nenhum da tela passa, nem um que ainda
+        não conhecemos."""
         if not self._req_pagos:
             raise RuntimeError("Credenciais ainda não capturadas.")
         url_orig, headers = self._req_pagos
@@ -515,7 +524,8 @@ class MCApi:
         base = f"{partes.scheme}://{partes.netloc}{partes.path}"
         nossos = {k for k, _ in filtros}
         params = [(k, v) for k, v in parse_qsl(partes.query)
-                  if k not in ("page", "size", "startDate", "endDate",
+                  if (herdar or _DA_ORGANIZACAO.search(k))
+                  and k not in ("page", "size", "startDate", "endDate",
                                "accountIds", "type", "dateField")
                   and k not in nossos]
         return base + "?" + urlencode(params + filtros), headers
@@ -634,7 +644,8 @@ class MCApi:
     #: um filtro esquecido na véspera não dá erro nenhum: ela volta "com sucesso".
     #: Em quem só relata, some uma linha; em quem CRIA lançamento a partir do que
     #: não encontrou, vira um segundo título para uma conta que já existe.
-    def listar_a_pagar(self, data_inicio: str, data_fim: str, log=print) -> list[dict]:
+    def listar_a_pagar(self, data_inicio: str, data_fim: str, log=print,
+                       so_abertos=False) -> list[dict]:
         """Títulos do período pela DATA PREVISTA (dateField=PLANNED).
 
         Espelho do `listar_pagos`, mas para o que ainda vai ser pago. Mantém
@@ -644,15 +655,25 @@ class MCApi:
 
         `page` começa em 0 (Spring): pedir page=1 devolve a SEGUNDA página,
         com content vazio e sem erro nenhum.
+
+        `so_abertos=True` pede `type=PENDING`: o ERP cobra ~0,1 s por LINHA
+        (medido em 23/12/2026: 2.414 linhas em 3 min 46 s, 287 em 24 s), e
+        quem só quer o que vai pagar não precisa esperar pelos pagos. Na
+        mesma data as duas listas foram comparadas: os 287 em aberto do ALL
+        são os 287 do PENDING. (OPEN, NOT_PAID e OVERDUE dão 400.)
         """
-        filtros = [("type", "ALL"), ("dateField", "PLANNED"),
+        filtros = [("type", "PENDING" if so_abertos else "ALL"), ("dateField", "PLANNED"),
                    ("startDate", data_inicio), ("endDate", data_fim),
                    *FILTROS_NEUTROS]
 
         todos, pagina = [], 0
         while True:
+            # `herdar=False`: nenhum FILTRO da tela entra aqui.
+            # Os `FILTROS_NEUTROS` só anulam os filtros conhecidos; um
+            # fornecedor ou uma busca digitada na tela passava e a lista
+            # voltava curta com cara de completa.
             url, headers = self._consulta_pagos(
-                filtros + [("page", str(pagina)), ("size", "500")])
+                filtros + [("page", str(pagina)), ("size", "500")], herdar=False)
             j = self._fetch_json(url, headers)
             if isinstance(j, dict) and j.get("__erro"):
                 raise RuntimeError(
