@@ -16,9 +16,10 @@ que tem de estar certo é o CONJUNTO de títulos do grupo, então o par só sai
 quando há exatamente tantos títulos quantas linhas. Sobrou título ou linha:
 ninguém escolhe, o grupo vai para as sobras com o motivo.
 
-Travas (Gustavo, 23/12/2026): mesma conta, vencimento = dia do banco, valor
-igual, um centro de custo, sem baixa, contrato e medição conferindo. Só
-pagamento; entrada nunca foi provada por esta rota. Dado que não veio NEGA.
+Travas (financeiro, 23/12/2026): mesma conta, vencimento = dia do banco, valor
+igual, sem baixa, contrato e medição conferindo. Só pagamento; entrada nunca
+foi provada por esta rota. Dado que não veio NEGA. Título recusado que também
+serviria à linha é RIVAL: o que sobrou não vira "par único" por falta dele.
 """
 from __future__ import annotations
 
@@ -35,6 +36,11 @@ from . import importados
 
 #: Onde o Sicoob corta o NAME do OFX (medido em 23/12/2026).
 CORTE_DO_NAME = 32
+
+
+OUTRA_CONTA, OUTRO_VALOR = "título de outra conta", "valor do título é outro"
+VENCE = "título vence em "
+SO_HTML = "CONFIRA: só o HTML do dia separa dos outros títulos iguais"
 
 
 class FormatoNaoPrevisto(ValueError):
@@ -87,6 +93,15 @@ def _norm(texto) -> str:
     return " ".join(re.findall(r"[A-Z0-9]+", limpo))
 
 
+def mesmo_historico(do_erp: str, do_ofx: str) -> bool:
+    """O ERP devolve cada letra acentuada como U+FFFD ("D\ufffdB.TIT")."""
+    if _norm(do_erp) == _norm(do_ofx):
+        return True
+    padrao = re.escape(" ".join(str(do_erp or "").split())).replace("\ufffd", ".")
+    return "\ufffd" in str(do_erp) and bool(
+        re.fullmatch(padrao, " ".join(str(do_ofx or "").split()), re.I))
+
+
 def linhas_do_ofx(textos) -> list[LinhaOfx]:
     """Os lançamentos dos OFX, cada um uma vez (a mesma chave do registro do
     que foi importado: períodos se sobrepõem de um dia para o outro)."""
@@ -119,7 +134,8 @@ def descricoes_do_html(textos) -> dict[str, dict]:
                 parc = str(e.get("id") or "").split("#")[0]
                 if parc:
                     saida.setdefault(parc, {"descricao": str(e.get("descricao") or ""),
-                                            "favorecido": str(e.get("favorecido") or "")})
+                                            "favorecido": str(e.get("favorecido") or ""),
+                                            "conta": str(conta.get("nome") or "")})
     return saida
 
 
@@ -138,7 +154,11 @@ def _ficha(sugestao: dict, titulo: dict | None) -> dict | None:
     desc = str(ov.get("description") or "").strip()
     return {"parcela": sugestao["installmentId"], "vence": str(parc["plannedDate"])[:10],
             "valor": centavos(parc["plannedValue"]), "aberto": centavos(parc["pendingValue"]),
-            "baixas": len(parc["paids"]), "conta": ov["accountName"], "cc": cc, "desc": desc,
+            "baixas": len(parc["paids"]),
+            "so_ofx": bool(parc["paids"]) and all(
+                ((b or {}).get("transactionRegistry") or {}).get("origin") == "OFX"
+                for b in parc["paids"]),
+            "conta": ov["accountName"], "cc": cc, "desc": desc,
             "doc": str(sugestao.get("documentNumber") or "").strip(),
             "oc": str((ov.get("purchaseOrder") or {}).get("number") or "").strip(),
             "fav": str((sugestao.get("participant") or {}).get("name") or "").strip()}
@@ -152,15 +172,13 @@ def _trava(f: dict, dia: str, valor: int, conta: str, incertos) -> str:
     if f["parcela"] in incertos:
         return "título com envio anterior sem confirmação: confira no ERP"
     if util.norm_espaco(f["conta"]) != util.norm_espaco(conta):
-        return "título de outra conta"
+        return OUTRA_CONTA
     if f["baixas"] or f["aberto"] != f["valor"]:
         return "título já tem baixa"
     if f["valor"] != abs(valor):
-        return "valor do título é outro"
+        return OUTRO_VALOR
     if f["vence"] != dia:
-        return f"título vence em {_br(f['vence'])}"
-    if len(f["cc"]) != 1:
-        return "título com mais de um centro de custo"
+        return VENCE + _br(f["vence"])
     return ""
 
 
@@ -170,38 +188,60 @@ def _nome_do_pix(nome: str) -> str:
     return re.sub(r"^\s*pix\s+(enviado|emitido)\s*:?\s*", "", nome or "", flags=re.I).strip()
 
 
-def _mesma_pessoa(nome: str, favorecidos) -> bool:
-    limpo = _nome_do_pix(nome)
-    cortado = len(nome) >= CORTE_DO_NAME
-    for fav in favorecidos:
-        fav = ag.nome_de_quem_recebe(fav)
-        if not limpo or not fav:
-            continue
-        if ag.pontos_do_nome({"favorecido": fav}, {"detalhe": limpo}):
-            return True
-        if (ag._palavras(limpo) & ag._palavras(fav)) - ag.GENERICAS:
-            return True
-        if cortado and len(_norm(limpo)) >= 10 and _norm(fav).startswith(_norm(limpo)):
-            return True
-    return False
+def _e_pix(linha: LinhaOfx) -> bool:
+    """Só no Pix o NAME é quem recebeu; no resto é a descrição digitada."""
+    return any(_norm(x).startswith("PIX") for x in (linha.memo, linha.nome))
 
 
-def _pela_descricao(nome: str, f: dict, do_html: str) -> bool:
-    """O NAME é a descrição digitada DESTE título? Inteira, ou o começo dela
-    quando chegou ao tamanho em que o banco corta."""
-    banco, cortado = _norm(nome), len(nome) >= CORTE_DO_NAME - 1
+def _mesma_pessoa(nome: str, fav: str) -> int:
+    """2 = é quem recebeu; 1 = só a marca (a primeira palavra própria) bate,
+    alguém tem de conferir; 0 = não prova. Uma palavra qualquer em comum não
+    conta: ramo e sobrenome aparecem no nome de meio mundo."""
+    limpo, fav = _nome_do_pix(nome), ag.nome_de_quem_recebe(fav)
+    do_banco, do_fav = _norm(limpo).split(), _norm(fav).split()
+    if not do_banco or not do_fav:
+        return 0
+    if ag.pontos_do_nome({"favorecido": fav}, {"detalhe": limpo}):
+        return 2
+    if do_fav[0] == "REEMBOLSO":
+        pessoa = [x for x in do_fav[1:] if x not in ("ENG", "DE")]
+        return 2 if len(pessoa) >= 2 and do_banco[:len(pessoa)] == pessoa else 0
+    cortado = " ".join(do_banco)
+    if len(nome) >= CORTE_DO_NAME and len(cortado) >= 10 and _norm(fav).startswith(cortado):
+        return 2
+    return int(len(do_fav[0]) >= 4 and do_fav[0] not in ag.GENERICAS and do_banco[0] == do_fav[0])
+
+
+def _cortado(nome: str) -> bool:
+    return len(nome) >= CORTE_DO_NAME - 1       # o espaço do corte some no fim
+
+
+def _pela_descricao(nome: str, f: dict, do_html: str) -> int:
+    """O NAME é a descrição digitada DESTE título? 2 = inteira, ou o começo
+    dela no tamanho em que o banco corta; 1 = o corte caiu no meio de um
+    número ("OC 1234" pode ser a 12345); 0 = não."""
+    banco, cortado = _norm(nome), _cortado(nome)
     if len(banco) < 8 or not re.search(r"\d", banco):
-        return False
+        return 0
     html = _norm(do_html)
-    if html and (banco == html or (cortado and html.startswith(banco))):
-        return True
+    if html and banco == html:
+        return 2
+    if html and cortado and html.startswith(banco):
+        return 1 if banco[-1].isdigit() and html[len(banco)].isdigit() else 2
     cc = _norm(f["cc"][0])
-    if not cc or not banco.startswith(cc + " "):
-        return False
+    if len(f["cc"]) != 1 or not cc or not banco.startswith(cc + " "):
+        return 0
     resto = banco[len(cc):].split()
+    pela_metade = []
 
     def igual(lido, certo, ultimo):
-        return bool(certo) and (lido == certo or (ultimo and cortado and certo.startswith(lido)))
+        if not certo or lido == certo:
+            return bool(certo)
+        if not (ultimo and cortado and certo.startswith(lido)):
+            return False
+        if lido[-1].isdigit():
+            pela_metade.append(lido)
+        return True
 
     texto = _norm(f"{f['desc']} {f['fav']}").split()
     medicao = contrato_e_medicao(f["desc"])
@@ -211,88 +251,166 @@ def _pela_descricao(nome: str, f: dict, do_html: str) -> bool:
         if t == "C" and i + 3 <= fim and resto[i + 2] == "M":
             if not medicao or resto[i + 1] != medicao[0] or not igual(
                     resto[i + 3], medicao[1], i + 3 == fim):
-                return False
+                return 0
             provou, i = True, i + 4
         elif t in ("OC", "NF") and i < fim:
             if not igual(resto[i + 1], _norm(f["oc"] if t == "OC" else f["doc"]), i + 1 == fim):
-                return False
+                return 0
             provou, i = True, i + 2
         else:
             if igual(t, _norm(f["doc"]), i == fim):
                 provou = True
             elif not any(igual(t, x, i == fim) for x in texto):
-                return False
+                return 0
             i += 1
-    return provou
+    return 0 if not provou else 1 if pela_metade else 2
+
+
+def _medicao(f: dict, textos) -> int:
+    """Mestre de obra: 2 = contrato e medição conferem (ou não é medição);
+    1 = ninguém os mostra; 0 = são outros."""
+    certo = contrato_e_medicao(f["desc"])
+    if not certo:
+        return 2
+    lidos = [m.groups() for x in textos
+             for m in [re.search(r"\bC (\w+) M (\w+)\b", _norm(x))] if m]
+    if not lidos:
+        return 1
+    return 2 if all(x == (_norm(certo[0]), _norm(certo[1])) for x in lidos) else 0
 
 
 # --------------------------------------------------------------- os pares
 
 def _par(f, linha: LinhaOfx, html, prova, certo=True) -> Par:
     return Par(linha.dia, linha.centavos, linha.memo, linha.nome, f["parcela"], f["fav"],
-               f["cc"][0], f["doc"] or (f"OC {f['oc']}" if f["oc"] else ""),
+               " | ".join(f["cc"]), f["doc"] or (f"OC {f['oc']}" if f["oc"] else ""),
                (html.get(f["parcela"]) or {}).get("descricao") or f["desc"], prova, certo)
 
 
-def _casar_grupo(n: int, linhas, fichas, html):
-    """(pares, "") ou ([], motivo) para `n` pendentes iguais no ERP."""
+def _casar_grupo(n: int, linhas, fichas, rivais, html):
+    """(pares, "") ou ([], motivo) para `n` pendentes iguais no ERP. `rivais`:
+    [(ficha, por que foi recusada)] da mesma conta e do mesmo valor."""
     if len(linhas) < n:
         return [], "não achei esta linha nos OFX guardados pelo app"
 
-    def desc(f):
-        return (html.get(f["parcela"]) or {}).get("descricao", "")
+    def do_html(f, campo):
+        return (html.get(f["parcela"]) or {}).get(campo, "")
 
-    fortes = {i: [f for f in fichas if _pela_descricao(ln.nome, f, desc(f))]
-              for i, ln in enumerate(linhas)}
+    def descrito(ln, f):
+        return _pela_descricao(ln.nome, f, do_html(f, "descricao"))
+
+    def recebeu(ln, f):                       # o HTML, quando diz, ganha do cadastro
+        return _mesma_pessoa(ln.nome, do_html(f, "favorecido") or f["fav"])
+
+    def disputa(prova, ln):
+        """(motivo, basta conferir): o rival que a mesma prova também serve."""
+        quais = [m for f, m in rivais if prova(ln, f)]
+        fatal = [m for m in quais if not m.startswith(VENCE)]
+        return ("há outro título igual: " + (fatal or quais)[0] if quais else ""), not fatal
+
+    grupos: dict[str, list[LinhaOfx]] = {}
+    for ln in linhas:
+        grupos.setdefault(_norm(ln.nome), []).append(ln)
+    pares, presos, motivos = [], set(), []
+
+    def fechar(dela, do_grupo, vagas, prova, certo):
+        for f, ln in zip(dela, do_grupo[:vagas]):
+            confere = _medicao(f, (ln.nome, do_html(f, "descricao")))
+            presos.add(f["parcela"])
+            if not confere:
+                motivos.append("contrato ou medição diferente do título")
+                continue
+            pares.append(_par(f, ln, html, prova if confere == 2 else
+                              "CONFIRA o contrato e a medição", certo and confere == 2))
+
+    # 1) a descrição digitada no banco
+    fortes = {nome: [f for f in fichas if descrito(g[0], f)] for nome, g in grupos.items()}
     donos = [f["parcela"] for fs in fortes.values() for f in fs]
-    pares, usadas = [], set()
-    for i, fs in fortes.items():
-        if len(fs) == 1 and donos.count(fs[0]["parcela"]) == 1:
-            pares.append(_par(fs[0], linhas[i], html, "descrição digitada no banco"))
-            usadas.add(i)
+    casados = set()
+    for nome, g in grupos.items():
+        dela = fortes[nome]
+        if not dela:
+            continue
+        if len(dela) != len(g) or any(donos.count(f["parcela"]) > 1 for f in dela):
+            return [], "mais de um título com a mesma descrição"
+        rival, _ = disputa(descrito, g[0])
+        if rival:
+            motivos.append(rival)
+            continue
+        # O texto cortado prova quando, no HTML inteiro, só estes títulos
+        # começam assim: é de lá que ele foi colado.
+        comecam = {k for k, v in html.items() if _norm(v.get("descricao")).startswith(nome)}
+        so_estes = comecam == {f["parcela"] for f in dela}
+        inteira = so_estes or all(descrito(g[0], f) == 2 for f in dela)
+        prova = ("descrição digitada no banco" if inteira else
+                 "CONFIRA: o banco cortou o número no meio")
+        if len(linhas) > n and _cortado(g[0].nome):
+            if not so_estes:
+                motivos.append("há linha igual já conciliada; não dá para saber qual falta")
+                continue
+            inteira, prova = False, "CONFIRA: há linha de mesmo valor já conciliada neste dia"
+        fechar(dela, g, len(g), prova, inteira)
+        casados.add(nome)
+    if len(pares) > n:
+        return [], "há mais títulos do que linhas pendentes"
     if len(pares) == n:
         return pares, ""
-    if len(pares) > n:
-        return [], "há mais títulos do que linhas pendentes"
-    if any(len(fs) > 1 for fs in fortes.values()):
-        return [], "mais de um título com a mesma descrição"
 
-    presos = {p.parcela for p in pares}
+    # 2) a linha que não diz nada: só o HTML do dia
     resto = [f for f in fichas if f["parcela"] not in presos]
+    no_html = [f for f in resto if f["parcela"] in html]
+    if not any(grupos):
+        if len(linhas) == n == len(no_html):
+            unico = len(resto) == n and not rivais
+            fechar(no_html, linhas, n,
+                   "conta, valor, vencimento e HTML do dia" if unico else SO_HTML, unico)
+        return pares, (motivos or ["o OFX não diz o que foi pago e o HTML do dia não resolve"])[0]
 
-    def recebe(f):
-        return (f["fav"], (html.get(f["parcela"]) or {}).get("favorecido", ""))
-
-    com_nome = [i for i, ln in enumerate(linhas) if i not in usadas
-                and any(_mesma_pessoa(ln.nome, recebe(f)) for f in resto)]
-    if not com_nome:
-        return pares, "quem recebeu no banco não é o fornecedor do título"
-    if len(linhas) > n and len(com_nome) != len(linhas):
-        # Parte das linhas iguais já foi conciliada e não se sabe quais.
+    # 3) quem recebeu, só no Pix
+    pix = {nome: g for nome, g in grupos.items() if nome not in casados and _e_pix(g[0])}
+    com_nome = {nome: g for nome, g in pix.items() if any(recebeu(g[0], f) for f in resto)}
+    if len(linhas) > n and sum(map(len, com_nome.values())) != len(linhas):
         return [], "há linha igual já conciliada; não dá para saber qual falta"
-    # Por pessoa: o mesmo nome no banco é um subgrupo.
-    motivo = ""
-    por_nome: dict[str, list[int]] = {}
-    for i in com_nome:
-        por_nome.setdefault(_norm(linhas[i].nome), []).append(i)
-    for indices in por_nome.values():
-        dela = [f for f in resto if _mesma_pessoa(linhas[indices[0]].nome, recebe(f))]
-        vagas = min(len(indices), n)
+    for g in com_nome.values():
+        dela, vagas = [f for f in resto if recebeu(g[0], f)], min(len(g), n)
         certo, prova = True, "quem recebeu, conta, valor e vencimento"
-        if len(dela) > vagas:
-            no_html = [f for f in dela if f["parcela"] in html]
-            if len(no_html) == vagas:
-                dela, certo = no_html, False
-                prova = "só o HTML do dia separa dos outros títulos iguais"
+        rival, basta_conferir = disputa(recebeu, g[0])
+        if len(dela) > vagas or rival:
+            so_dele = [f for f in dela if f["parcela"] in html]
+            if len(so_dele) == vagas and basta_conferir:
+                dela, certo, prova = so_dele, False, SO_HTML
+            elif rival:
+                motivos.append(rival)
+                continue
         if len(dela) != vagas or any(f["parcela"] in presos for f in dela):
-            motivo = f"{len(dela)} títulos possíveis para {vagas} linha(s) do banco"
+            motivos.append(f"{len(dela)} títulos possíveis para {vagas} linha(s) do banco")
             continue
-        presos.update(f["parcela"] for f in dela)
-        pares += [_par(f, linhas[i], html, prova, certo) for f, i in zip(dela, indices)]
+        if certo and min(recebeu(g[0], f) for f in dela) < 2:
+            certo, prova = False, "CONFIRA: só o começo do nome de quem recebeu bate"
+        fechar(dela, g, vagas, prova, certo)
     if len(pares) > n:
         return [], "há mais títulos do que linhas pendentes"
-    return pares, "" if len(pares) == n else (
-        motivo or "quem recebeu no banco não é o fornecedor do título")
+
+    # 4) outro nome no banco, com um título só na conta, no dia, no valor e no HTML
+    if (n == 1 == len(linhas) and not pares and not com_nome and pix
+            and len(resto) == 1 == len(no_html)):
+        rival, _ = disputa(recebeu, linhas[0])
+        if rival:
+            return [], rival
+        fechar(resto, linhas, 1, "CONFIRA: o banco mostra outro nome para quem recebeu", False)
+    if len(pares) == n:
+        return pares, ""
+    if not motivos and not all(_e_pix(ln) for ln in linhas):
+        motivos.append("a descrição no banco não é a de nenhum título")
+    return pares, (motivos or ["quem recebeu no banco não é o fornecedor do título"])[0]
+
+
+def recusa(sugestao: dict, titulo, dia: str, valor: int, conta: str, incertos=()) -> str:
+    """Por que este título não pode receber a linha, lido AGORA ("" = pode)."""
+    f = _ficha(sugestao, titulo)
+    if f is None:
+        return "não consegui ler o título no ERP"
+    return _trava(f, dia, valor, conta, incertos) or _formato(sugestao)
 
 
 def montar(itens, titulos: dict, linhas_ofx, html: dict, conta: str,
@@ -305,27 +423,37 @@ def montar(itens, titulos: dict, linhas_ofx, html: dict, conta: str,
         chave = (str(t["date"])[:10], centavos(t["amount"]), _norm(t.get("memo")))
         grupos.setdefault(chave, []).append(it)
     candidatos: list[tuple] = []
-    for (dia, valor, memo), do_grupo in grupos.items():
+    for (dia, valor, _), do_grupo in grupos.items():
         linhas = [ln for ln in linhas_ofx
-                  if (ln.dia, ln.centavos, _norm(ln.memo)) == (dia, valor, memo)]
+                  if (ln.dia, ln.centavos) == (dia, valor)
+                  and mesmo_historico(do_grupo[0]["transaction"].get("memo"), ln.memo)]
         pares, motivo = [], ""
         if valor is None or valor >= 0:
             motivo = "entrada: concilie na tela do Mais Controle"
         else:
             sugestoes = {m["installmentId"]: m for it in do_grupo
                          for m in it.get("possibleMatches") or [] if m.get("installmentId")}
-            fichas, recusas = [], []
+            fichas, recusas, rivais = [], [], []
             for parc, m in sugestoes.items():
+                r = recusa(m, titulos.get(parc), dia, valor, conta, incertos)
                 f = _ficha(m, titulos.get(parc))
-                r = _trava(f, dia, valor, conta, incertos) if f else (
-                    "não consegui ler o título no ERP")
-                (recusas.append(r) if r else fichas.append(f))
+                no_html = (html.get(parc) or {}).get("conta")
+                if not r and no_html and util.norm_espaco(no_html) != util.norm_espaco(conta):
+                    r = "o HTML do dia mostra este título em outra conta"
+                if not r:
+                    fichas.append(f)
+                    continue
+                recusas.append(r)
+                # Pago pelo OFX já gastou a linha dele; pago à mão, não.
+                if f and r not in (OUTRA_CONTA, OUTRO_VALOR) and (
+                        parc in incertos or not f["so_ofx"]):
+                    rivais.append((f, r))
             if any("ler o título" in r for r in recusas):
                 motivo = "não consegui ler o título no ERP"
             elif fichas:
-                pares, motivo = _casar_grupo(len(do_grupo), linhas, fichas, html)
+                pares, motivo = _casar_grupo(len(do_grupo), linhas, fichas, rivais, html)
             else:
-                proprias = [r for r in recusas if r != "título de outra conta"]
+                proprias = [r for r in recusas if r != OUTRA_CONTA]
                 motivo = (proprias or recusas or ["o ERP não sugere nenhum título"])[0]
         candidatos.append((dia, valor, do_grupo, linhas, pares, motivo))
     vezes = [x.parcela for c in candidatos for x in c[4]]
@@ -345,6 +473,25 @@ def montar(itens, titulos: dict, linhas_ofx, html: dict, conta: str,
 
 # --------------------------------------------------------------- o pedido
 
+def _centros(m: dict) -> list:
+    return [c for c in m.get("costCentreDetails") or [] if (c.get("work") or {}).get("id")]
+
+
+def _formato(m: dict) -> str:
+    """Por que esta sugestão não pode ser enviada ("" = pode). No título
+    parcelado o ERP manda o centro de custo com o valor do TÍTULO, e não o da
+    parcela: o que a tela faz com isso não foi medido."""
+    if (m.get("paidId") or m.get("receiptId") or m.get("accountExchangeId")
+            or m.get("wireTransfer") or m.get("work") or (m.get("nature") or {}).get("id")):
+        return "a sugestão do ERP veio num formato ainda não testado"
+    centros = _centros(m)
+    if not centros or len(centros) != len(m.get("costCentreDetails") or []):
+        return "título sem centro de custo na sugestão do ERP"
+    if sum(centavos(c.get("value")) or 0 for c in centros) != centavos(m.get("value")):
+        return "título parcelado: o centro de custo vem com o valor total"
+    return ""
+
+
 def corpo_do_pedido(item: dict, parcela: str, *, ou: str, conta_id: str, usuario: str) -> dict:
     """O que a tela manda no "Conciliar" (POST /import), lido do código dela e
     de uma conciliação feita à mão em 23/12/2026. O que o teste não provou
@@ -353,10 +500,11 @@ def corpo_do_pedido(item: dict, parcela: str, *, ou: str, conta_id: str, usuario
     m = next((x for x in dto["possibleMatches"] if x.get("installmentId") == parcela), None)
     if m is None:
         raise FormatoNaoPrevisto("o ERP deixou de sugerir este título")
-    centros = [c for c in m.get("costCentreDetails") or [] if (c.get("work") or {}).get("id")]
-    if (m.get("paidId") or m.get("receiptId") or m.get("accountExchangeId") or m.get("wireTransfer")
-            or m.get("work") or (m.get("nature") or {}).get("id") or len(centros) != 1):
-        raise FormatoNaoPrevisto("a sugestão do ERP veio num formato ainda não testado")
+    porque = _formato(m) or ("o ERP já traz outro título confirmado nesta linha" if any(
+        x.get("confirmedMatch") for x in dto["possibleMatches"]) else "")
+    if porque:
+        raise FormatoNaoPrevisto(porque)
+    centros = _centros(m)
     m["confirmedMatch"] = True
     t = item["transaction"]
     cm = {"value": t["amount"], "referenceDate": m.get("referenceDate") or t["date"],

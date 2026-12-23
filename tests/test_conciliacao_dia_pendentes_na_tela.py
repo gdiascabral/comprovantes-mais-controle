@@ -69,7 +69,7 @@ def test_antes_da_leitura_do_erp_fica_apagado(aba):
 
 def test_le_as_marcadas_e_sem_marca_as_do_ultimo_ofx(aba, monkeypatch):
     lidas = []
-    monkeypatch.setattr(t.erp, "ler_conta", lambda ac, i, parar: lidas.append(i) or ([], {}))
+    monkeypatch.setattr(t.erp, "ler_conta", lambda ac, i, parar, esperar: lidas.append(i) or ([], {}))
     monkeypatch.setattr(t.erp, "contas_com_ofx", lambda pasta: {"B"})
     aba.pendentes.ler()
     aba.pendentes._drain_uma_vez()
@@ -79,7 +79,7 @@ def test_le_as_marcadas_e_sem_marca_as_do_ultimo_ofx(aba, monkeypatch):
 
 
 def test_conta_que_nao_leu_aparece_com_o_motivo_e_nao_derruba_a_outra(aba, monkeypatch):
-    def ler(ac, i, parar):
+    def ler(ac, i, parar, esperar):
         if i == "A":
             raise e.ErpNaoRespondeu("o ERP respondeu 500")
         return [], {}
@@ -136,3 +136,15 @@ def test_outra_aba_no_erp_recusa_sem_apagar_os_botoes(aba):
 def test_o_cartao_tem_altura(aba, raiz):
     raiz.update()
     assert aba.c3.winfo_height() > 0
+
+
+def test_parar_no_meio_mostra_as_contas_que_nao_foram_lidas(aba, monkeypatch):
+    def ler(ac, i, parar, esperar):
+        aba.pendentes.parar()
+        return [], {}
+    monkeypatch.setattr(t.erp, "ler_conta", ler)
+    aba.marcadas = {"A", "B"}
+    aba.pendentes.ler()
+    aba.pendentes._drain_uma_vez()
+    textos = [aba.pendentes.t.item(i, "text") for i in aba.pendentes.t.get_children()]
+    assert len(textos) == 2 and any("não foi lida" in x for x in textos)

@@ -89,7 +89,7 @@ def _par(parc):
 
 
 def _conciliar(erp, pares, tmp_path, **k):
-    return e.conciliar(_acesso(erp), "C", pares, tmp_path, esperar=lambda s: None, **k)
+    return e.conciliar(_acesso(erp), "C", pares, tmp_path, esperar=lambda s: None, conta_nome="ALFA", **k)
 
 
 # ------------------------------------------------------------- leitura
@@ -195,7 +195,7 @@ def test_parar_antes_do_proximo(tmp_path):
 def test_sem_registro_nada_e_enviado(tmp_path):
     (tmp_path / e.ARQUIVO).mkdir()              # não dá para escrever nele
     erp = Erp()
-    with pytest.raises(OSError):
+    with pytest.raises((OSError, e.RegistroIlegivel)):
         _conciliar(erp, [_par("a")], tmp_path)
     assert erp.envios == []
 
@@ -227,3 +227,45 @@ def test_acha_os_ofx_da_conta_e_os_html_do_dia(tmp_path):
     assert e.textos_ofx(tmp_path / "OFX", "C") == ["<MEMO>AÇÃO"]
     assert e.textos_html(tmp_path) == ["geral"]
     assert e.contas_com_ofx(tmp_path / "OFX") == {"C", "D"}
+
+
+# --------------------------------------- revisão de dinheiro de 23/12/2026
+
+def test_chrome_que_cai_no_envio_fica_incerto_e_o_segundo_clique_nao_repete(tmp_path):
+    erp = Erp()
+
+    def cai(corpo):
+        raise RuntimeError("Target closed")
+    erp.ao_enviar = cai
+
+    def esperar(ms):
+        raise RuntimeError("Target closed")
+    r = e.conciliar(_acesso(erp), "C", [_par("a")], tmp_path, esperar=esperar, conta_nome="ALFA")
+    assert [x.situacao for x in r] == [e.INCERTO]
+    erp.ao_enviar = None
+    r = _conciliar(erp, [_par("a")], tmp_path)
+    assert [x.situacao for x in r] == [e.PULADO] and len(erp.envios) == 1
+
+
+@pytest.mark.parametrize("status", [0, 403, 500])
+def test_abrir_o_ultimo_ofx_que_falha_e_erro_e_nao_nada_pendente(status):
+    erp = Erp(n=0)
+    pedir = lambda *a: (status, None) if a[1].endswith("/copy-file") else erp.pedir(*a)  # noqa: E731
+    with pytest.raises(e.ErpNaoRespondeu):
+        e.ler_conta(e.Acesso(pedir, dict(CAB), lambda: {}), "C")
+
+
+def test_titulo_que_mudou_de_conta_com_a_lista_aberta_nao_e_enviado(tmp_path):
+    erp = Erp()
+    r = e.conciliar(_acesso(erp), "C", [_par("a")], tmp_path, esperar=lambda s: None,
+                    conta_nome="BETA")
+    assert [x.situacao for x in r] == [e.PULADO] and erp.envios == []
+
+
+def test_acento_estragado_pelo_erp_nao_faz_pular(tmp_path):
+    import dataclasses
+    erp = Erp()
+    for it in erp.itens:
+        it["transaction"]["memo"] = "D\ufffdB.TIT.COMPE"
+    par = dataclasses.replace(_par("a"), memo="DÉB.TIT.COMPE")
+    assert [x.situacao for x in _conciliar(erp, [par], tmp_path)] == [e.OK]

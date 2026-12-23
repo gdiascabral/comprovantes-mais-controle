@@ -12,7 +12,7 @@ Spec: `docs/superpowers/specs/2026-10-29-conciliacao-ofx-design.md`; plano:
 `conciliacao/` (a aba "Saldo de pagamentos", que é a Conciliação Diária
 antiga): pasta nova de propósito, linha nova no `build.yml`.
 
-Dois ambientes, e "Ler as contas do ERP" é o primeiro passo dos DOIS (a lista
+Três ambientes, e "Ler as contas do ERP" é o primeiro passo de TODOS (a lista
 do OFX e a Prova precisam saber quais contas do ERP são Sicoob e Inter):
 
 - **Baixar OFX** — lista das contas Sicoob e Inter (as do pagamento do dia
@@ -21,6 +21,11 @@ do OFX e a Prova precisam saber quais contas do ERP são Sicoob e Inter):
   sem parar; o resultado vem numa tabela no fim, uma linha por conta pedida. O motivo de cada conta que não entrou e a
   frase do fim vão também ao Registro e ao rodapé (`ofx_regras.resumo_do_fim`):
   a tabela fica fora da vista (23/12/2026).
+- **Conciliar pendentes** (23/12/2026) — depois de importar, lê as
+  "Conciliações Pendentes" das contas marcadas (sem marca, as do último dia de
+  OFX), mostra que título cada linha paga e concilia só as marcadas, depois do
+  sim. É a conciliação PELO OFX (`POST import`, "Origem: Arquivo OFX"), que dá
+  a baixa no título; não é a manual, direto no pagamento. O OFX nunca é mexido.
 - **Provar saldos** — a `tela_do_dia.prova_na_tela.ProvaNaTela`, que mudou de
   hospedeiro (saiu de Pagamentos do dia, que ficou só com o link «Prova de
   saldos → aba Conciliação», `TelaDoDiaFrame.ir_para_conciliacao`, ligado no
@@ -32,6 +37,9 @@ do OFX e a Prova precisam saber quais contas do ERP são Sicoob e Inter):
 | `rodada.py` | sem tela: Sicoob (um login + outro acesso se a pessoa disser sim) → cada Inter (um QR por conta) → conferência → ERP só com os que conferem; Parar corta antes da próxima etapa |
 | `importar_erp.py` | "Selecionar novo OFX" em `#/transactions/<id>`, numa aba do robô, esperando o NOME da conta antes do arquivo e "Arquivo OFX importado com sucesso" depois. Só importa, não concilia |
 | `extratos_inter_mes.py` | o mês inteiro do Inter para o fechamento (aba Acessórias): só vai à pasta da empresa o OFX conferido; nada vai ao ERP |
+| `pendentes_regras.py` | puro: o par linha do banco × título. Provas: o NAME do OFX (a descrição digitada no convênio e no boleto, cortada em 32; no Pix, quem recebeu) e o HTML do dia (id da parcela, descrição, favorecido; a marca PAGO não é lida). Linhas de mesma data, valor e histórico são iguais para o ERP: só há par quando há tantos títulos quantas linhas. Travas: conta, vencimento = dia do banco, valor, um centro de custo, sem baixa, C/M da medição. Desempate só pelo HTML nasce desmarcado. Entrada fica nas sobras |
+| `pendentes_erp.py` | as rotas (o `PATCH ofx-transactions` é LEITURA), um envio por vez, título e lista relidos antes, baixa conferida depois. Envio sem resposta nunca se repete: fica no `OFX/conciliados.jsonl` e o app não oferece mais o título. Só o 403 repete, com o token do outro back-end |
+| `pendentes_na_tela.py` | o cartão, na vaga do Anexar (`dona=self.tela`) |
 | `frame.py` | a tela fina; três threads como no resto do app |
 
 **Revisão de dinheiro (16/11/2026), o que impede importar errado:**

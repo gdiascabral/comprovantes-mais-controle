@@ -104,7 +104,7 @@ class PendentesNaTela:
         if self.tela.anx.avisar_se_ocupado("a Conciliação", aba=self.tela):
             return
         ids = set(tela.marcadas) or erp.contas_com_ofx(tela._pasta_ofx())
-        contas = [c for c in tela.contas_ofx if c.erp_id in ids and not c.motivo]
+        contas = [c for c in tela.contas_ofx if c.erp_id in ids]
         if not contas:
             messagebox.showinfo(TITULO, "Nenhum OFX importado por este computador nos últimos "
                                         "dias. Marque na lista de cima as contas a conciliar.")
@@ -134,16 +134,21 @@ class PendentesNaTela:
         try:
             incertos = erp.incertos(self.tela._pasta_ofx())
             html = regras.descricoes_do_html(erp.textos_html(self.tela._pasta_pagamentos()))
-            _, ac = self._acesso()
+            api, ac = self._acesso()
             saida = []
             for i, c in enumerate(contas):
                 if self._parar.is_set():
-                    break
+                    saida.append((c, [], [], "não foi lida (Parar)"))
+                    continue
                 self.tela.q.put(("status", f"Lendo as pendentes: {c.nome} ({i + 1} de "
                                            f"{len(contas)})"))
                 try:
-                    itens, titulos = erp.ler_conta(ac, c.erp_id, self._parar.is_set)
+                    itens, titulos = erp.ler_conta(ac, c.erp_id, self._parar.is_set,
+                                                    api.page.wait_for_timeout)
                     linhas = regras.linhas_do_ofx(erp.textos_ofx(self.tela._pasta_ofx(), c.erp_id))
+                    if self._parar.is_set():
+                        saida.append((c, [], [], "não foi lida até o fim (Parar)"))
+                        continue
                     pares, sobras = regras.montar(itens, titulos, linhas, html, c.nome, incertos)
                     saida.append((c, pares, sobras, ""))
                 except Exception as e:                      # noqa: BLE001
@@ -202,7 +207,7 @@ class PendentesNaTela:
         self.lbl.configure(text=(
             f"{len(self.marcados)} de {len(pares)} marcadas para conciliar ({_reais(total)}) · "
             f"{sobras} sem par, com o motivo ao lado: essas ficam para a tela do Mais Controle. "
-            "Em amarelo e desmarcada: só o HTML do dia separa o título de outros iguais."))
+            "Em amarelo e desmarcada: confira antes de marcar, o motivo está ao lado."))
 
     def _alternar(self, parcela):
         if self._trabalhando or parcela in self.feitos or parcela not in self._pares():
@@ -257,7 +262,7 @@ class PendentesNaTela:
                                    f"{_reais(r.par.centavos)} {r.par.favorecido}"
                                    + (f" — {r.motivo}" if r.motivo else " conciliado"))
                 feitos += erp.conciliar(ac, conta.erp_id, pares, self.tela._pasta_ofx(),
-                                        esperar=api.page.wait_for_timeout,
+                                        conta_nome=conta.nome, esperar=api.page.wait_for_timeout,
                                         parar=self._parar.is_set, avisar=avisar)
         except Exception as e:                              # noqa: BLE001
             self.tela._log("\n" + widgets.recado_de_erro(e, "A conciliação parou no meio."))

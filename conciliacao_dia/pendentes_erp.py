@@ -13,6 +13,13 @@ vez, lista e título relidos antes, baixa conferida depois, e **nunca se repete
 um envio sem resposta** — o título fica no `conciliados.jsonl` como sem
 confirmação e o app não o oferece de novo. A única repetição é a do 403 (o
 servidor recusou o token antes de fazer qualquer coisa), com o outro token.
+O registro é desta máquina: outra não sabe do envio sem confirmação daqui.
+
+**O ERP confunde linhas iguais de contas diferentes** (medido em 23/12/2026):
+o identificador que ele gera é data + valor + sequência, sem a conta. Dois
+pagamentos iguais no mesmo dia em duas contas: conciliado o primeiro, o segundo
+some das pendentes se o OFX da conta dele ainda não tinha sido aberto. Por isso
+se leem TODAS as contas antes de conciliar qualquer uma.
 
 Tudo roda na vaga do Anexar: os pedidos saem de dentro da página logada.
 """
@@ -33,7 +40,7 @@ ARQUIVO = "conciliados.jsonl"
 POR_PAGINA = 50
 #: Quantos HTML dos pagamentos e quantos dias de OFX se leem.
 HTMLS, DIAS_DE_OFX = 8, 40
-TENTATIVAS, ESPERA_MS = 12, 1500
+TENTATIVAS, ESPERA_MS, RELEITURAS = 12, 1500, 4
 
 OK, FALHOU, INCERTO, PULADO = "ok", "falhou", "incerto", "pulado"
 
@@ -148,15 +155,21 @@ def _titulo(ac: Acesso, parcela: str) -> dict:
         return {}                              # sem leitura, a regra nega
 
 
-def ler_conta(ac: Acesso, conta_id: str, parar=lambda: False) -> tuple[list, dict]:
+def ler_conta(ac: Acesso, conta_id: str, parar=lambda: False,
+              esperar=lambda ms: None) -> tuple[list, dict]:
     """(pendentes, {parcela: título}). Vazia, abre o último OFX (o botão da
-    tela) e lê de novo."""
+    tela) e relê: o ERP copia em segundo plano e a lista demora a aparecer."""
     itens = pendentes(ac, conta_id)
     if not itens:
         status, _ = ac.ofx("POST", "ofx-transactions/copy-file",
                            {"ouId": ac.ou, "userId": ac.usuario, "accountId": conta_id})
-        if status and status < 300:
+        if not 200 <= status < 300:
+            raise ErpNaoRespondeu(f"o ERP respondeu {status or 'nada'} ao abrir o último OFX")
+        for _ in range(RELEITURAS):
+            esperar(ESPERA_MS)
             itens = pendentes(ac, conta_id)
+            if itens:
+                break
     titulos = {}
     for it in itens:
         if (it["transaction"].get("amount") or 0) >= 0:
@@ -196,21 +209,25 @@ def incertos(pasta) -> set[str]:
     return {k for k, v in ultimo.items() if v in ("enviando", INCERTO)}
 
 
-def _um(ac, conta_id, par, pasta, esperar) -> Resultado:
-    antes = ac.get(f"payable-installments/{par.parcela}")
-    valor = abs(par.centavos)
-    if antes.get("paids") or regras.centavos(antes.get("pendingValue")) != valor:
-        return Resultado(par, PULADO, "o título já tem baixa")
-    if (str(antes.get("plannedDate"))[:10] != par.dia
-            or regras.centavos(antes.get("plannedValue")) != valor):
-        return Resultado(par, PULADO, "o título mudou depois da leitura")
-    item = next((it for it in pendentes(ac, conta_id)
-                 if (str(it["transaction"]["date"])[:10], regras.centavos(it["transaction"]["amount"]),
-                     it["transaction"].get("memo")) == (par.dia, par.centavos, par.memo)
-                 and any(m.get("installmentId") == par.parcela
-                         for m in it.get("possibleMatches") or [])), None)
-    if item is None:
-        return Resultado(par, PULADO, "a linha não está mais pendente no ERP")
+def _um(ac, conta_id, conta_nome, par, pasta, esperar) -> Resultado:
+    presos = incertos(pasta)                        # relido: a tela pode estar velha
+    titulo = {"parcela": ac.get(f"payable-installments/{par.parcela}"),
+              "overview": ac.get(f"payable-installments/{par.parcela}/overview")}
+    item = sugestao = None
+    for it in pendentes(ac, conta_id):
+        t = it["transaction"]
+        sugestao = next((m for m in it.get("possibleMatches") or []
+                         if m.get("installmentId") == par.parcela), None)
+        if (sugestao and (str(t["date"])[:10], regras.centavos(t["amount"])) == (
+                par.dia, par.centavos) and regras.mesmo_historico(t.get("memo"), par.memo)):
+            item = it
+            break
+    porque = regras.recusa(sugestao or {"installmentId": par.parcela}, titulo, par.dia,
+                           par.centavos, conta_nome, presos)
+    if item is None and ("baixa" not in porque and "confirmação" not in porque):
+        porque = "a linha não está mais pendente no ERP"
+    if porque:
+        return Resultado(par, PULADO, porque)
     try:
         corpo = regras.corpo_do_pedido(item, par.parcela, ou=ac.ou, conta_id=conta_id,
                                        usuario=ac.usuario)
@@ -226,8 +243,8 @@ def _um(ac, conta_id, par, pasta, esperar) -> Resultado:
     recusado = 400 <= status < 500 and status != 408
     depois = None
     for _ in range(2 if recusado else TENTATIVAS):
-        esperar(ESPERA_MS)
         try:
+            esperar(ESPERA_MS)
             depois = ac.get(f"payable-installments/{par.parcela}")
         except Exception:                                   # noqa: BLE001
             continue
@@ -245,7 +262,7 @@ def _um(ac, conta_id, par, pasta, esperar) -> Resultado:
     return r
 
 
-def conciliar(ac: Acesso, conta_id: str, pares, pasta, *, esperar, parar=lambda: False,
+def conciliar(ac: Acesso, conta_id: str, pares, pasta, *, conta_nome: str, esperar, parar=lambda: False,
               avisar=lambda r: None) -> list[Resultado]:
     """Concilia os pares de UMA conta, um por vez. Para no primeiro que
     falhar ou ficar sem confirmação; pulado não para."""
@@ -253,7 +270,7 @@ def conciliar(ac: Acesso, conta_id: str, pares, pasta, *, esperar, parar=lambda:
     for par in pares:
         if parar():
             break
-        r = _um(ac, conta_id, par, pasta, esperar)
+        r = _um(ac, conta_id, conta_nome, par, pasta, esperar)
         saida.append(r)
         avisar(r)
         if r.situacao in (FALHOU, INCERTO):

@@ -111,7 +111,6 @@ def test_um_titulo_para_duas_linhas_iguais_nao_escolhe():
     (dict(conta="BETA SPE - SICOOB"), "outra conta"),
     (dict(paids=[{"id": "x"}], pendente=0), "já tem baixa"),
     (dict(pendente=40.0), "já tem baixa"),
-    (dict(cc=("A", "B")), "centro de custo"),
 ])
 def test_travas_do_titulo(muda, trecho):
     pares, sobras = rodar([item(-95, PIX, sugestao("a"))], {"a": lido(**muda)},
@@ -250,3 +249,214 @@ def test_baixa_conferida_so_com_tudo_batendo():
     assert not p.baixa_certa({"paids": [], "pendingValue": 0}, 9500, DIA, "C")
     assert not p.baixa_certa({**boa, "pendingValue": None}, 9500, DIA, "C")
     assert not p.baixa_certa(None, 9500, DIA, "C")
+
+
+# --------------------------------------- achados no replay de 23/12/2026
+
+BOLETO, BOLETO_ERP = "DÉB.TIT.COMPE EFETIVADO", "D\ufffdB.TIT.COMPE EFETIVADO"
+NO_HTML = {"a": {"descricao": "RUA 1 QD 2 LT 3 NF 8", "favorecido": "LOJA ZETA"}}
+
+
+def test_boleto_sem_descricao_no_ofx_com_acento_estragado_vale_pelo_html():
+    pares, sobras = rodar([item(-95, BOLETO_ERP, sugestao("a"))], {"a": lido()},
+                          ofx((-95, BOLETO, "")), NO_HTML)
+    assert [(x.parcela, x.certo) for x in pares] == [("a", True)] and sobras == []
+
+
+def test_historico_diferente_nao_se_confunde_com_acento_estragado():
+    pares, _ = rodar([item(-95, "D\ufffdB.TIT.OUTRO", sugestao("a"))], {"a": lido()},
+                     ofx((-95, BOLETO, "")), NO_HTML)
+    assert pares == []
+
+
+def test_boleto_sem_descricao_e_fora_do_html_nao_casa():
+    pares, sobras = rodar([item(-95, BOLETO_ERP, sugestao("a"))], {"a": lido()},
+                          ofx((-95, BOLETO, "")))
+    assert pares == [] and "HTML" in sobras[0].motivo
+
+
+def test_boleto_sem_descricao_com_titulo_igual_fora_do_html_nasce_desmarcado():
+    pares, _ = rodar([item(-95, BOLETO_ERP, sugestao("a"), sugestao("b"))],
+                     {"a": lido(), "b": lido()}, ofx((-95, BOLETO, "")), NO_HTML)
+    assert [(x.parcela, x.certo) for x in pares] == [("a", False)]
+
+
+def test_outro_nome_no_banco_com_titulo_unico_no_html_nasce_desmarcado():
+    pares, _ = rodar([item(-95, PIX, sugestao("a"))], {"a": lido()},
+                     ofx((-95, PIX, "Pix enviado Beltrano Qualquer")), NO_HTML)
+    assert [(x.parcela, x.certo) for x in pares] == [("a", False)]
+    assert "outro nome" in pares[0].prova
+
+
+def test_uma_palavra_do_ramo_em_comum_nao_prova_quem_recebeu():
+    pares, _ = rodar([item(-95, PIX, sugestao("a", fav="ZETA CALHAS E RUFOS"))], {"a": lido()},
+                     ofx((-95, PIX, "Pix enviado Omega das Calhas")))
+    assert pares == []
+
+
+def test_so_a_marca_na_frente_do_nome_pede_conferencia():
+    pares, _ = rodar([item(-95, PIX, sugestao("a", fav="ZETALUX"))], {"a": lido()},
+                     ofx((-95, PIX, "Pix enviado Zetalux Comunicacao")))
+    assert [x.certo for x in pares] == [False]
+
+
+def test_reembolso_de_prenomes_comuns_casa_pelos_dois_nomes():
+    def casa(banco):
+        return rodar([item(-95, PIX, sugestao("a", fav="Reembolso Eng JOSE CARLOS"))],
+                     {"a": lido()}, ofx((-95, PIX, banco)))[0]
+    assert casa("Pix enviado Jose Carlos Quintela") and not casa("Pix enviado Jose Mario Quintela")
+
+
+def test_titulo_parcelado_com_rateio_do_total_fica_de_fora():
+    s = sugestao("a")
+    s["costCentreDetails"][0]["value"] = 190.0
+    pares, sobras = rodar([item(-95, PIX, s)], {"a": lido()},
+                          ofx((-95, PIX, "Pix enviado Loja Zeta")))
+    assert pares == [] and "parcelado" in sobras[0].motivo
+    with pytest.raises(p.FormatoNaoPrevisto):
+        p.corpo_do_pedido(item(-95, PIX, s), "a", ou="O", conta_id="C", usuario="U")
+
+
+# --------------------------------------- revisão de dinheiro de 23/12/2026
+
+ZETA = "Pix enviado Loja Zeta"
+
+
+def _pago(origem):
+    return [{"paidValue": 95.0, "transactionRegistry": {"origin": origem} if origem else None}]
+
+
+def test_gemeo_com_baixa_a_mao_impede_o_par():
+    t = {"a": lido(paids=_pago(None), pendente=0), "b": lido()}
+    pares, sobras = rodar([item(-95, PIX, sugestao("a"), sugestao("b"))], t, ofx((-95, PIX, ZETA)))
+    assert pares == [] and "outro título igual" in sobras[0].motivo
+
+
+def test_gemeo_que_ja_gastou_a_linha_dele_no_ofx_nao_impede():
+    t = {"a": lido(paids=_pago("OFX"), pendente=0), "b": lido()}
+    pares, _ = rodar([item(-95, PIX, sugestao("a"), sugestao("b"))], t,
+                     ofx((-95, PIX, ZETA), (-95, PIX, ZETA)))
+    assert [(x.parcela, x.certo) for x in pares] == [("b", True)]
+
+
+def test_gemeo_com_envio_incerto_impede_o_par():
+    pares, _ = rodar([item(-95, PIX, sugestao("a"), sugestao("b"))], {"a": lido(), "b": lido()},
+                     ofx((-95, PIX, ZETA)), incertos={"a"})
+    assert pares == []
+
+
+def test_gemeo_que_vence_outro_dia_so_deixa_o_do_html_e_desmarcado():
+    t = {"a": lido(venc="2026-12-20"), "b": lido()}
+    linha = [item(-95, PIX, sugestao("a"), sugestao("b"))]
+    assert rodar(linha, t, ofx((-95, PIX, ZETA)))[0] == []
+    pares, _ = rodar(linha, t, ofx((-95, PIX, ZETA)),
+                     {"b": {"descricao": "RUA 1 QD 2 LT 3", "favorecido": "LOJA ZETA"}})
+    assert [(x.parcela, x.certo) for x in pares] == [("b", False)]
+
+
+@pytest.mark.parametrize("nome, k", [
+    ("RUA 9 QD 8 LT 7 ZETA NF 10", {"documentNumber": "20"}),
+    ("RUA 9 LT 7 PREFEITURA 10", {"documentNumber": "20", "fav": "PREFEITURA MUNICIPAL ALFA"})])
+def test_descricao_de_convenio_que_contradiz_nao_casa_pelo_nome(nome, k):
+    assert rodar([item(-95, CONV, sugestao("a", **k))], {"a": lido()}, ofx((-95, CONV, nome)))[0] == []
+
+
+@pytest.mark.parametrize("banco, fav", [("Tintas Horizonte", "MADEIREIRA HORIZONTE"),
+                                        ("Beltrano Quintela", "ZORAIDE QUINTELA")])
+def test_sobrenome_em_comum_nao_prova(banco, fav):
+    assert rodar([item(-95, PIX, sugestao("a", fav=fav))], {"a": lido()},
+                 ofx((-95, PIX, f"Pix enviado {banco}")))[0] == []
+
+
+def test_so_a_marca_em_comum_nasce_desmarcada():
+    pares, _ = rodar([item(-95, PIX, sugestao("a", fav="HORIZONTE MADEIRAS"))], {"a": lido()},
+                     ofx((-95, PIX, "Pix enviado Horizonte Tintas")))
+    assert not any(x.certo for x in pares)
+
+
+OBRA = "Mão de obra - 45 - Medição: 6"
+
+
+@pytest.mark.parametrize("no_html, sai", [("RUA 1 QD 2 LT 3 C 45 M 6", [True]),
+                                          ("RUA 1 QD 2 LT 3 C 45 M 7", []), (None, [False])])
+def test_mestre_por_pix_confere_contrato_e_medicao(no_html, sai):
+    html = {"a": {"descricao": no_html, "favorecido": "ZORAIDE QUINTELA"}} if no_html else {}
+    pares, _ = rodar([item(-95, PIX, sugestao("a", fav="ZORAIDE QUINTELA"))],
+                     {"a": lido(desc=OBRA)}, ofx((-95, PIX, "Pix enviado Zoraide Quintela")), html)
+    assert [x.certo for x in pares] == sai
+
+
+def test_numero_cortado_ao_meio_nasce_desmarcado():
+    cc = "RUA 1 QD 2 LT 3 CASA AZUL"                    # 25 letras: "OC 1234" fecha 32
+    s = sugestao("a")
+    pares, _ = rodar([item(-95, CONV, s)], {"a": lido(cc=(cc,), oc="12345")},
+                     ofx((-95, CONV, (cc + " OC 12345")[:32])))
+    assert [x.certo for x in pares] == [False]
+
+
+def test_linha_igual_ja_conciliada_com_texto_cortado_nao_casa():
+    cc = "RUA 1 QD 2 LT 3 CASA AZUL"
+    pares, _ = rodar([item(-95, CONV, sugestao("a"))], {"a": lido(cc=(cc,), oc="1299")},
+                     ofx((-95, CONV, (cc + " OC 12345")[:31]), (-95, CONV, "RUA OUTRA LT 9 TAXA 777")))
+    assert pares == []
+
+
+def test_html_que_manda_pagar_outra_pessoa_ganha_do_fornecedor_do_erp():
+    html = {"a": {"descricao": "X", "favorecido": "ZORAIDE QUINTELA (reembolso de LOJA ZETA)"}}
+    pares, _ = rodar([item(-95, PIX, sugestao("a"))], {"a": lido()}, ofx((-95, PIX, ZETA)), html)
+    assert not any(x.certo for x in pares)
+
+
+def test_duas_linhas_e_dois_titulos_com_a_mesma_descricao_casam():
+    nome = "RUA 1 QD 2 LT 3 VISTORIA DA CAIXA 8003022"
+    html = {k: {"descricao": nome[:-1] + n, "favorecido": "BANCO"} for k, n in (("a", "1"), ("b", "2"))}
+    s = [sugestao("a", fav="BANCO"), sugestao("b", fav="BANCO")]
+    pares, _ = rodar([item(-95, BOLETO, *s), item(-95, BOLETO, *s)], {"a": lido(), "b": lido()},
+                     ofx((-95, BOLETO, nome[:32]), (-95, BOLETO, nome[:32])), html)
+    assert sorted((x.parcela, x.certo) for x in pares) == [("a", True), ("b", True)]
+
+
+def test_rateio_que_soma_o_valor_entra_inteiro_no_pedido():
+    s = sugestao("a", costCentreDetails=[{"work": {"id": w, "name": w}, "value": v}
+                                         for w, v in (("L1", 47.5), ("L2", 47.5))])
+    it = item(-95, PIX, s)
+    pares, _ = rodar([it], {"a": lido(cc=("L1", "L2"))}, ofx((-95, PIX, ZETA)))
+    assert [x.certo for x in pares] == [True]
+    cm = p.corpo_do_pedido(it, "a", ou="O", conta_id="C", usuario="U")["transactionDTO"]["configuredMatch"]
+    assert [c["value"] for c in cm["costCentreDetails"]] == [47.5, 47.5]
+
+
+def test_outra_sugestao_ja_confirmada_e_recusada():
+    it = item(-95, PIX, sugestao("a"), sugestao("b", confirmedMatch=True))
+    with pytest.raises(p.FormatoNaoPrevisto):
+        p.corpo_do_pedido(it, "a", ou="O", conta_id="C", usuario="U")
+
+
+def test_html_que_mostra_o_titulo_em_outra_conta_impede():
+    html = {"a": {"descricao": "RUA 1 QD 2 LT 3", "favorecido": "LOJA ZETA", "conta": "BETA SPE"}}
+    linha = [item(-95, PIX, sugestao("a"))]
+    pares, sobras = rodar(linha, {"a": lido()}, ofx((-95, PIX, ZETA)), html)
+    assert pares == [] and "outra conta" in sobras[0].motivo
+    html["a"]["conta"] = CONTA.lower() + " "
+    assert rodar(linha, {"a": lido()}, ofx((-95, PIX, ZETA)), html)[0][0].certo
+
+
+CORTE = "RUA 1 QD 2 LT 3 USO DO SOLO 3215"            # 32 letras; o banco cortou o número
+
+
+def test_numero_cortado_que_so_um_titulo_do_html_comeca_igual_prova():
+    html = {"a": {"descricao": CORTE + "88", "favorecido": "PREFEITURA"}}
+    linha = [item(-95, CONV, sugestao("a"))]
+    pares, _ = rodar(linha, {"a": lido()}, ofx((-95, CONV, CORTE)), html)
+    assert [x.certo for x in pares] == [True]
+    # outro título do HTML, nem sugerido, começa igual: alguém confere
+    html["z"] = {"descricao": CORTE + "99", "favorecido": "PREFEITURA"}
+    pares, _ = rodar(linha, {"a": lido()}, ofx((-95, CONV, CORTE)), html)
+    assert [x.certo for x in pares] == [False]
+
+
+def test_linha_igual_ja_conciliada_com_prova_do_html_nasce_desmarcada():
+    html = {"a": {"descricao": CORTE + "88", "favorecido": "PREFEITURA"}}
+    pares, _ = rodar([item(-95, CONV, sugestao("a"))], {"a": lido()},
+                     ofx((-95, CONV, CORTE), (-95, CONV, "RUA OUTRA LT 9 TAXA 777")), html)
+    assert [x.certo for x in pares] == [False]
