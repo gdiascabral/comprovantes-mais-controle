@@ -112,3 +112,17 @@ def test_ocupado_so_com_a_thread_viva(aba):
     aba._thread = NS(is_alive=lambda: True)
     assert aba.ocupado() == f.OCUPADO
     aba._thread = None
+
+
+def test_fim_da_rodada_escreve_no_registro_o_motivo_e_o_resumo(aba, tmp_path):
+    """23/12: a conta do Inter que não baixou só aparecia na tabela, lá embaixo;
+    o Registro não dizia nada e a rodada parecia travada."""
+    falhou = r.Resultado(_conta("b", banco=r.INTER), r.NAO_IMPORTADO,
+                         motivo="o Inter não entregou o arquivo")
+    dia = datetime.date(2026, 10, 29)
+    aba._mostrar_resultado([falhou], dia, dia, tmp_path)
+    aba._drain()
+    registro = aba.log.get("1.0", "end")
+    assert "[!] CONTA b: não importado: o Inter não entregou o arquivo" in registro
+    assert "1 com problema (CONTA b)" in registro
+    assert "1 com problema (CONTA b)" in aba.lbl.cget("text")
