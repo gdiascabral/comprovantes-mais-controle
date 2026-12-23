@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Aba "Conciliação" (grupo DIÁRIO): dois ambientes, "Baixar OFX" e
-"Provar saldos" (spec de 29/10/2026).
+"""Aba "Conciliação" (grupo DIÁRIO): três ambientes, "Baixar OFX",
+"Conciliar pendentes" (`pendentes_na_tela`, 23/12/2026) e "Provar saldos"
+(spec de 29/10/2026).
 
 Só desenha e chama: a regra mora em `ofx_regras`, a rodada em `rodada`, os
 motores em `extratos_sicoob.ofx_periodo`, `baixar_comprovantes.inter_ofx` e
@@ -31,6 +32,7 @@ import widgets
 from tela_do_dia.prova_na_tela import ProvaNaTela
 
 from . import ofx_regras as r
+from .pendentes_na_tela import PendentesNaTela
 
 TITULO = "Conciliação"
 OCUPADO = "Conciliação — Baixar OFX"
@@ -86,7 +88,7 @@ class ConciliacaoDiaFrame(ttk.Frame):
         cab = widgets.Cabecalho(
             self, TITULO,
             "Baixa o OFX das contas marcadas (Sicoob e Inter) e importa no Mais "
-            "Controle; e tira a prova dos saldos. Comece lendo as contas do ERP.",
+            "Controle; concilia as pendentes; e tira a prova dos saldos. Comece lendo as contas do ERP.",
             trilha="Diário  ›  Conciliação")
         cab.lbl_apoio.configure(wraplength=px(600))
         cab.pack(fill="x", padx=PADX, pady=px((16, 12)))
@@ -125,7 +127,11 @@ class ConciliacaoDiaFrame(ttk.Frame):
                                                                    pady=px((12, 0)))
         self.t_resultado = self._tabela(c1, self.COLS_RESULTADO, "CONTA", altura=12)
 
-        c2 = self.c2 = widgets.Cartao(corpo, "Provar saldos", 2)
+        c3 = self.c3 = widgets.Cartao(corpo, "Conciliar pendentes", 2)
+        c3.pack(fill="x", padx=PADX, pady=px((0, 12)))
+        self.pendentes = PendentesNaTela(c3, tela=self)
+
+        c2 = self.c2 = widgets.Cartao(corpo, "Provar saldos", 3)
         c2.pack(fill="x", padx=PADX, pady=px((0, 12)))
         _ajuda(c2, "O saldo atual de cada conta Sicoob e Inter do painel no ERP e no "
                    "banco, com um print de cada tela, num PDF para o grupo.")
@@ -190,6 +196,7 @@ class ConciliacaoDiaFrame(ttk.Frame):
     def fechar(self):
         self._parar.set()
         self.prova.fechar()
+        self.pendentes.fechar()
 
     # -------------------------------------------------------------- leitura
     def ler(self) -> bool:
@@ -317,6 +324,7 @@ class ConciliacaoDiaFrame(ttk.Frame):
                                 else "disabled")
         self.b_parar.configure(state="normal" if rodando else "disabled")
         self.prova.ligar(lido)
+        self.pendentes.ligar(lido)
 
     # ---------------------------------------------------------------- baixar
     def baixar(self):
@@ -343,7 +351,7 @@ class ConciliacaoDiaFrame(ttk.Frame):
             return
         inter = [c.apelido for c in contas if c.banco == r.INTER]
         partes = [f"Vou baixar o OFX de {len(contas)} conta(s), de {ini:%d/%m/%Y} a "
-                  f"{fim:%d/%m/%Y}, e importar no Mais Controle (só importa, não concilia)."]
+                  f"{fim:%d/%m/%Y}, e importar no Mais Controle. Conciliar é o passo 2, depois."]
         if any(c.banco == r.SICOOB for c in contas):
             partes.append("Sicoob: faça o login quando o Chrome do Sicoob abrir.")
         if inter:
