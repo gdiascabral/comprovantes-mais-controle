@@ -412,7 +412,12 @@ def detalhe_do_erro(erro) -> str:
 
 # ------------------------------------------------- período (campo de datas)
 FORMATO_DATA = "%d/%m/%Y"
-MAXIMO_DE_DIAS = 31
+#: Para trás de hoje (e o período inteiro na aba PF). Eram 31; em 23/12/2026 o
+#: Gustavo buscou os vencidos desde 01/11 (53 dias) na PJ e foi recusado. A
+#: leitura só dos em aberto é que deixa o período maior caber.
+MAXIMO_DE_DIAS = 92
+#: Para a frente de hoje: o que dá para adiantar.
+MAXIMO_A_FRENTE = 31
 
 
 def textos_sugeridos(hoje) -> tuple[str, str]:
@@ -465,15 +470,14 @@ def busca_do_dia(txt_ini: str, txt_fim: str, sugerido, hoje):
         return sugerir_periodo(hoje), None
     ini, fim = _data(atual[0], "DE"), _data(atual[1], "ATÉ")
     ini, fim = min(ini, fim), max(ini, fim)
-    # O teto vale para cada lado de hoje (23/12/2026): "vencidos do mês +
-    # adiantar até o dia 3" dava 41 dias e era recusado.
+    # Um teto para cada lado de hoje: `MAXIMO_DE_DIAS` e `MAXIMO_A_FRENTE`.
     dias = (min(fim, hoje) - ini).days + 1
     if dias > MAXIMO_DE_DIAS:
         raise ValueError(f"O período tem {dias} dias; o máximo é {MAXIMO_DE_DIAS} dias. "
                          "Para mais, busque em partes.")
-    if (fim - hoje).days > MAXIMO_DE_DIAS:
-        raise ValueError(f"Dá para adiantar boletos até {MAXIMO_DE_DIAS} dias à frente: o ATÉ "
-                         f"máximo hoje é {hoje + _um_dia() * MAXIMO_DE_DIAS:%d/%m/%Y}.")
+    if (fim - hoje).days > MAXIMO_A_FRENTE:
+        raise ValueError(f"Dá para adiantar boletos até {MAXIMO_A_FRENTE} dias à frente: o ATÉ "
+                         f"máximo hoje é {hoje + _um_dia() * MAXIMO_A_FRENTE:%d/%m/%Y}.")
     if fim > hoje:
         return Periodo(min(ini, hoje), hoje), fim
     return Periodo(ini, fim), None
@@ -482,21 +486,18 @@ def busca_do_dia(txt_ini: str, txt_fim: str, sugerido, hoje):
 #: A aba PF paga à mão, pelo QR e pelo código da tela: nada vai sozinho ao
 #: banco. Por isso lê vencidos antigos e os próximos dias juntos (Gustavo,
 #: 23/12/2026: 01/11/2026 a 03/01/2027, filtrando por data no HTML).
-MAXIMO_DE_DIAS_PF = 92
-
-
 def periodo_das_pf(txt_ini: str, txt_fim: str, hoje):
     """O período do HTML das PF: DE e ATÉ como escritos (invertidos, troca),
-    com o ATÉ no máximo `MAXIMO_DE_DIAS` à frente."""
+    com o ATÉ no máximo `MAXIMO_A_FRENTE` à frente."""
     from conciliacao.models import Periodo
     ini, fim = _data((txt_ini or "").strip(), "DE"), _data((txt_fim or "").strip(), "ATÉ")
     ini, fim = min(ini, fim), max(ini, fim)
     dias = (fim - ini).days + 1
-    if dias > MAXIMO_DE_DIAS_PF:
-        raise ValueError(f"O período tem {dias} dias; o máximo é {MAXIMO_DE_DIAS_PF} dias. "
+    if dias > MAXIMO_DE_DIAS:
+        raise ValueError(f"O período tem {dias} dias; o máximo é {MAXIMO_DE_DIAS} dias. "
                          "Para mais, gere em partes.")
-    if (fim - hoje).days > MAXIMO_DE_DIAS:
-        raise ValueError(f"O ATÉ máximo hoje é {hoje + _um_dia() * MAXIMO_DE_DIAS:%d/%m/%Y}.")
+    if (fim - hoje).days > MAXIMO_A_FRENTE:
+        raise ValueError(f"O ATÉ máximo hoje é {hoje + _um_dia() * MAXIMO_A_FRENTE:%d/%m/%Y}.")
     return Periodo(ini, fim)
 
 

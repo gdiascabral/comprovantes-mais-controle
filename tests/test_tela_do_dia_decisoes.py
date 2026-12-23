@@ -323,23 +323,23 @@ def test_ate_no_futuro_adianta_e_o_dia_continua_sendo_hoje():
     assert dc.frase_dos_adiantados(Periodo(HOJE, HOJE), None) == ""
 
 
-def test_adiantar_tambem_respeita_31_dias():
-    """31 para cada lado de hoje (23/12/2026): o mês de vencidos mais os
-    primeiros dias do mês seguinte é o pedido normal, e dava 41 dias."""
-    with pytest.raises(ValueError, match="31 dias"):
-        dc.busca_do_dia("01/09/2026", "05/11/2026", ("a", "b"), HOJE)
+def test_adiantar_vai_ate_31_dias_a_frente_e_92_para_tras():
+    """O pedido real que a v2.0.334 recusou: 53 dias de vencidos + adiantar."""
+    natal = date(2026, 12, 23)
+    p, ate = dc.busca_do_dia("01/11/2026", "03/01/2027", ("a", "b"), natal)
+    assert (p.inicio, p.fim, ate) == (date(2026, 11, 1), natal, date(2027, 1, 3))
     with pytest.raises(ValueError, match="31 dias à frente"):
         dc.busca_do_dia("21/10/2026", "22/11/2026", ("a", "b"), HOJE)
     periodo, ate = dc.busca_do_dia("21/09/2026", "03/11/2026", ("a", "b"), HOJE)
     assert (periodo.inicio, periodo.fim, ate) == (date(2026, 9, 21), HOJE, date(2026, 11, 3))
 
 
-def test_periodo_de_no_maximo_31_dias():
+def test_periodo_de_no_maximo_92_dias():
     from conciliacao.models import Periodo
-    assert dc.periodo_da_busca("21/09/2026", "21/10/2026", ("a", "b"), HOJE) == \
-        Periodo(date(2026, 9, 21), HOJE)                          # 31 dias
-    with pytest.raises(ValueError, match="31 dias"):
-        dc.periodo_da_busca("20/09/2026", "21/10/2026", ("a", "b"), HOJE)
+    assert dc.periodo_da_busca("22/07/2026", "21/10/2026", ("a", "b"), HOJE) == \
+        Periodo(date(2026, 7, 22), HOJE)                          # 92 dias
+    with pytest.raises(ValueError, match="máximo é 92 dias"):
+        dc.periodo_da_busca("21/07/2026", "21/10/2026", ("a", "b"), HOJE)
 
 
 def test_dia_passado_pergunta_antes_de_gerar_com_o_saldo_de_agora():

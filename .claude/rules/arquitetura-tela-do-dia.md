@@ -423,7 +423,7 @@ valendo, e o rótulo do período diz "dia de trabalho DD/MM (não é hoje: o
 saldo do Sicoob não é lido — digite o do banco)" (`periodo_na_tela(p,
 hoje)`). É a mesma regra que já cobria a virada da meia-noite.
 **Revisão do pacote (22/10/2026): o saldo do ERP também é o de agora.** O
-Buscar recusa período de mais de 31 dias.
+Buscar recusa mais de 92 dias para trás (31 até 23/12/2026) e mais de 31 à frente.
 **ATÉ depois de hoje adianta boletos** (dono, 29/10/2026: "às vezes o
 diretor pede para já adiantar os boletos que irão vencer nos próximos
 dias"; substitui a recusa "não dá para buscar o futuro"). `decisoes.
