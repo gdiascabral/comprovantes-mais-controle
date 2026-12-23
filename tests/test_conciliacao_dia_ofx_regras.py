@@ -136,3 +136,26 @@ def test_nomes_da_conta_inter_vem_do_cadastro():
         ("EMPRESA E", "EMPRESA E SPE LTDA"), ("EMPRESA E SPE LTDA",))
     assert r.nomes_da_conta(r.ContaOfx("j", "SEM MAPA", r.INTER), mapa, empresas,
                             inter) == ((), ())
+
+
+def test_resumo_do_fim_conta_e_diz_o_motivo_de_cada_problema():
+    def res(nome, situacao, motivo=""):
+        c = r.ContaOfx(nome, nome, r.INTER)
+        return r.Resultado(c, situacao, motivo=motivo)
+
+    resumo, problemas = r.resumo_do_fim([
+        res("ALFA", r.IMPORTADO),
+        res("BETA", r.NADA_NOVO, "sem lançamentos no período"),
+        res("GAMA - INTER", r.NAO_IMPORTADO, "o Inter não entregou o arquivo"),
+        res("DELTA", r.NAO_VERIFICADO, "o ERP não confirmou"),
+    ])
+    assert resumo == ("Concluído: 1 importada(s), 1 sem nada novo, 2 com problema "
+                      "(GAMA - INTER, DELTA).")
+    assert problemas == ["[!] GAMA - INTER: não importado: o Inter não entregou o arquivo",
+                         "[!] DELTA: não verificado: o ERP não confirmou"]
+
+
+def test_resumo_do_fim_sem_problema():
+    c = r.ContaOfx("a", "ALFA", r.SICOOB)
+    assert r.resumo_do_fim([r.Resultado(c, r.IMPORTADO)]) == (
+        "Concluído: 1 importada(s), 0 sem nada novo, nenhuma com problema.", [])

@@ -18,7 +18,9 @@ do OFX e a Prova precisam saber quais contas do ERP são Sicoob e Inter):
 - **Baixar OFX** — lista das contas Sicoob e Inter (as do pagamento do dia
   em cima, as outras embaixo), **nenhuma marcada de início**, período padrão
   ontem a hoje (até 2 anos, fim ≤ hoje). "Baixar e importar" baixa e importa
-  sem parar; o resultado vem numa tabela no fim, uma linha por conta pedida.
+  sem parar; o resultado vem numa tabela no fim, uma linha por conta pedida. O motivo de cada conta que não entrou e a
+  frase do fim vão também ao Registro e ao rodapé (`ofx_regras.resumo_do_fim`):
+  a tabela fica fora da vista (23/12/2026).
 - **Provar saldos** — a `tela_do_dia.prova_na_tela.ProvaNaTela`, que mudou de
   hospedeiro (saiu de Pagamentos do dia, que ficou só com o link «Prova de
   saldos → aba Conciliação», `TelaDoDiaFrame.ir_para_conciliacao`, ligado no

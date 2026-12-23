@@ -468,12 +468,15 @@ class ConciliacaoDiaFrame(ttk.Frame):
         for i, res in enumerate(resultados):
             conta, periodo, lanc, situacao = r.linha_do_resultado(res, ini, fim)
             t.insert("", "end", iid=str(i), text=conta, values=(periodo, lanc, situacao))
-        n = sum(1 for x in resultados if x.situacao == r.IMPORTADO)
+        resumo, problemas = r.resumo_do_fim(resultados)
+        for linha in problemas:
+            self._log(linha)
+        self._log(resumo)
         incertos = sum(1 for x in resultados if x.situacao == r.NAO_VERIFICADO)
         aviso = (f" {incertos} sem confirmação do ERP: confira o extrato delas."
                  if incertos else "")
-        self.q.put(("status", f"{n} de {len(resultados)} OFX importados.{aviso} Os arquivos "
-                              f"estão em {str(pasta).replace(os.sep, '/')}."))
+        self.q.put(("status", f"{resumo}{aviso} Os arquivos estão em "
+                              f"{str(pasta).replace(os.sep, '/')}."))
 
     # ----------------------------------------------------------------- fila
     def _drain(self):

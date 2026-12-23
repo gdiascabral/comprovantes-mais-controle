@@ -174,6 +174,22 @@ def linha_do_resultado(r: Resultado, ini: _dt.date, fim: _dt.date) -> tuple:
             "—" if r.lancamentos is None else str(r.lancamentos), situacao)
 
 
+def resumo_do_fim(resultados) -> tuple[str, list[str]]:
+    """(frase do fim, uma linha por conta com problema) para o Registro e o
+    rodapé: a tabela fica abaixo da lista, fora da vista."""
+    ruins = [x for x in resultados
+             if x.situacao in (NAO_IMPORTADO, NAO_VERIFICADO)]
+    feitas = sum(1 for x in resultados if x.situacao == IMPORTADO)
+    sem_novo = sum(1 for x in resultados if x.situacao == NADA_NOVO)
+    com_problema = (f"{len(ruins)} com problema "
+                    f"({', '.join(x.conta.nome for x in ruins)})"
+                    if ruins else "nenhuma com problema")
+    linhas = [f"[!] {x.conta.nome}: {x.situacao}" + (f": {x.motivo}" if x.motivo else "")
+              for x in ruins]
+    return (f"Concluído: {feitas} importada(s), {sem_novo} sem nada novo, "
+            f"{com_problema}.", linhas)
+
+
 def ler_data(texto) -> _dt.date:
     """"28/10/2026" → date; levanta ValueError com o recado para a tela."""
     try:
