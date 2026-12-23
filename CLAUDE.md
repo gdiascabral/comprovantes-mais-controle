@@ -3,7 +3,7 @@
 App Windows (Python/tkinter, distribuído como .exe via PyInstaller) que separa,
 renomeia e anexa comprovantes bancários nos pagamentos do Mais Controle ERP.
 Usuários finais são leigos: praticidade acima de tudo. Repo público:
-https://github.com/gdiascabral/comprovantes-mais-controle
+https://github.com/DEVMoraisEng/comprovantes-mais-controle
 
 ## Regra de ouro: como uma mudança chega ao usuário
 
@@ -51,8 +51,9 @@ sem force-push e sem apagar a branch). O merge dispara o GitHub Actions
    e publica a Release `v2.0.<run_number>`
    **como PRÉVIA** (`prerelease: true`), com o exe + codigo.zip, nos **dois**
    repositórios: o de código e o de artefatos
-   (`gdiascabral/comprovantes-releases`, a constante `REPO` do
-   `atualizador.py`). São dois passos porque é no de ARTEFATOS que o app
+   (`DEVMoraisEng/comprovantes-releases`, o primeiro da lista `REPOS`
+   do `atualizador.py`; o nome velho `gdiascabral/…` fica como reserva
+   para 404 e nunca deve ser recriado). São dois passos porque é no de ARTEFATOS que o app
    procura, e fechar o portão só no de código o deixaria aberto exatamente
    onde os usuários olham. Os exes avulsos de Separar e de Anexar foram
    removidos: tudo vive em abas no app principal;

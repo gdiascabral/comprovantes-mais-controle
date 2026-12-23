@@ -62,14 +62,14 @@ não do exe.
 ## 2. Baixar o executável — [PAINEL] (GitHub)
 
 Página de releases do repositório de código:
-`https://github.com/gdiascabral/comprovantes-mais-controle/releases/latest`
+`https://github.com/DEVMoraisEng/comprovantes-mais-controle/releases/latest`
 (o link do `README.md`). Baixe **`Comprovantes Mais Controle.exe`**.
 
 Duas coisas que valem saber aqui, e que não estão na página:
 
-- **o app não se atualiza a partir desse repositório.** A constante `REPO` do
-  `atualizador.py` é `gdiascabral/comprovantes-releases` — é lá que ele procura
-  a `latest`. O repositório de código continua publicando a sua cópia porque é
+- **o app não se atualiza a partir desse repositório.** A lista `REPOS` do
+  `atualizador.py` começa por `DEVMoraisEng/comprovantes-releases` — é lá que ele procura
+  a `latest` (cai para o nome velho `gdiascabral/…` só num 404). O repositório de código continua publicando a sua cópia porque é
   o arquivo histórico;
 - **toda build nasce como prévia.** O `build.yml` publica `prerelease: true` nos
   dois repositórios, e só o workflow "Liberar uma versão para os usuários"
