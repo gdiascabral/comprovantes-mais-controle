@@ -214,6 +214,18 @@ def incertos(pasta) -> set[str]:
     return {k for k, v in ultimo.items() if v in ("enviando", INCERTO)}
 
 
+def _rateio_ficou(ac, parcela: str, antes: dict, esperar) -> bool:
+    """O centro de custo do título, relido depois da baixa, é o de antes?"""
+    for _ in range(TENTATIVAS):
+        try:
+            depois = ac.get(f"payable-installments/{parcela}/overview")
+        except Exception:                                   # noqa: BLE001
+            esperar(ESPERA_MS)
+            continue
+        return regras.mesmo_rateio(antes, {"overview": depois})
+    return False
+
+
 def _um(ac, conta_id, conta_nome, par, pasta, esperar) -> Resultado:
     presos = incertos(pasta)                        # relido: a tela pode estar velha
     item = sugestao = None
@@ -236,7 +248,7 @@ def _um(ac, conta_id, conta_nome, par, pasta, esperar) -> Resultado:
         return Resultado(par, PULADO, porque)
     try:
         corpo = regras.corpo_do_pedido(item, par.parcela, ou=ac.ou, conta_id=conta_id,
-                                       usuario=ac.usuario)
+                                       usuario=ac.usuario, titulo=titulo)
     except regras.FormatoNaoPrevisto as e:
         return Resultado(par, PULADO, str(e))
 
@@ -258,6 +270,9 @@ def _um(ac, conta_id, conta_nome, par, pasta, esperar) -> Resultado:
             break
     if regras.baixa_certa(depois, par.centavos, par.dia, conta_id):
         r = Resultado(par, OK)
+        if regras.parcelado(titulo) and not _rateio_ficou(ac, par.parcela, titulo, esperar):
+            r = Resultado(par, INCERTO, "baixado, mas não confirmei o centro de custo do "
+                                        "título parcelado: confira no ERP")
     elif recusado and depois is not None and not depois.get("paids"):
         r = Resultado(par, FALHOU, f"o ERP recusou ({status}); nada foi gravado")
     elif depois and any((b.get("account") or {}).get("id") != conta_id

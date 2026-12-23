@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import copy
 import re
+from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
@@ -354,14 +355,20 @@ def _casar_grupo(n: int, linhas, fichas, rivais, html):
             continue
         if len(dela) != len(g) or any(donos.count(f["parcela"]) > 1 for f in dela):
             return [], "mais de um título com a mesma descrição"
-        rival, _ = disputa(descrito, g[0])
-        if rival:
-            motivos.append(rival)
-            continue
         # O texto cortado prova quando, no HTML inteiro, só estes títulos
         # começam assim: é de lá que ele foi colado.
         comecam = {k for k, v in html.items() if _norm(v.get("descricao")).startswith(nome)}
         so_estes = comecam == {f["parcela"] for f in dela}
+        rival, basta_conferir = disputa(descrito, g[0])
+        if rival:
+            # A outra parcela do mesmo título tem a mesma OC: o HTML diz qual
+            # é, se só ela está nele e nenhuma linha igual já foi conciliada.
+            if basta_conferir and so_estes and len(linhas) == n:
+                fechar(dela, g, len(g), SO_HTML, False)
+                casados.add(nome)
+            else:
+                motivos.append(rival)
+            continue
         inteira = so_estes or all(descrito(g[0], f) == 2 for f in dela)
         prova = ("descrição digitada no banco" if inteira else
                  "CONFIRA: o banco cortou o número no meio")
@@ -431,7 +438,7 @@ def recusa(sugestao: dict, titulo, dia: str, valor: int, conta: str, incertos=()
     f = _ficha(sugestao, titulo)
     if f is None:
         return "não consegui ler o título no ERP"
-    return _trava(f, dia, valor, conta, incertos) or _formato(sugestao)
+    return _trava(f, dia, valor, conta, incertos) or _formato(sugestao, titulo)
 
 
 def montar(itens, titulos: dict, linhas_ofx, html: dict, conta: str,
@@ -545,22 +552,50 @@ def _centros(m: dict) -> list:
     return [c for c in m.get("costCentreDetails") or [] if (c.get("work") or {}).get("id")]
 
 
-def _formato(m: dict) -> str:
-    """Por que esta sugestão não pode ser enviada ("" = pode). No título
-    parcelado o ERP manda o centro de custo com o valor do TÍTULO, e não o da
-    parcela: o que a tela faz com isso não foi medido."""
+def _rateio(centros) -> Counter:
+    """{(id da obra, centavos): quantas linhas}."""
+    return Counter(((c.get("work") or {}).get("id"), centavos(c.get("value")))
+                   for c in centros or [])
+
+
+def parcelado(titulo) -> int:
+    """Quantas parcelas o título tem; 0 se é uma só ou se o ERP não disse."""
+    n = ((titulo or {}).get("overview") or {}).get("numberOfFinancingInstallments")
+    return n if type(n) is int and n >= 2 else 0
+
+
+def rateio_do_titulo(m: dict, titulo) -> bool:
+    """A sugestão traz o centro de custo do TÍTULO parcelado, e não o da
+    parcela? A tela o manda como veio, e o título não muda (medido em
+    23/12/2026 em dois títulos conciliados na tela). O ERP pode repetir as
+    linhas, todas o mesmo tanto e no máximo uma vez por parcela."""
+    n = parcelado(titulo)
+    certo = _rateio(titulo["overview"].get("costCentres")) if n else {}
+    if not certo or any(obra is None or valor is None for obra, valor in certo):
+        return False
+    vindo, valor = _rateio(_centros(m)), centavos(m.get("value"))
+    total = sum(v * k for (_, v), k in certo.items())
+    vezes = {vindo[x] / k for x, k in certo.items()}
+    return (valor is not None and total > valor and vindo.keys() == certo.keys()
+            and len(vezes) == 1 and vezes <= set(range(1, n + 1)))
+
+
+def _formato(m: dict, titulo=None) -> str:
+    """Por que esta sugestão não pode ser enviada ("" = pode)."""
     if (m.get("paidId") or m.get("receiptId") or m.get("accountExchangeId")
             or m.get("wireTransfer") or m.get("work") or (m.get("nature") or {}).get("id")):
         return "a sugestão do ERP veio num formato ainda não testado"
     centros = _centros(m)
     if not centros or len(centros) != len(m.get("costCentreDetails") or []):
         return "título sem centro de custo na sugestão do ERP"
-    if sum(centavos(c.get("value")) or 0 for c in centros) != centavos(m.get("value")):
-        return "título parcelado: o centro de custo vem com o valor total"
+    if (sum(centavos(c.get("value")) or 0 for c in centros) != centavos(m.get("value"))
+            and not rateio_do_titulo(m, titulo)):
+        return "o centro de custo não soma a parcela nem é o do título inteiro"
     return ""
 
 
-def corpo_do_pedido(item: dict, parcela: str, *, ou: str, conta_id: str, usuario: str) -> dict:
+def corpo_do_pedido(item: dict, parcela: str, *, ou: str, conta_id: str, usuario: str,
+                    titulo=None) -> dict:
     """O que a tela manda no "Conciliar" (POST /import), lido do código dela e
     de uma conciliação feita à mão em 23/12/2026. O que o teste não provou
     (transferência, natureza, título com baixa) é recusado."""
@@ -568,7 +603,7 @@ def corpo_do_pedido(item: dict, parcela: str, *, ou: str, conta_id: str, usuario
     m = next((x for x in dto["possibleMatches"] if x.get("installmentId") == parcela), None)
     if m is None:
         raise FormatoNaoPrevisto("o ERP deixou de sugerir este título")
-    porque = _formato(m) or ("o ERP já traz outro título confirmado nesta linha" if any(
+    porque = _formato(m, titulo) or ("o ERP já traz outro título confirmado nesta linha" if any(
         x.get("confirmedMatch") for x in dto["possibleMatches"]) else "")
     if porque:
         raise FormatoNaoPrevisto(porque)
@@ -593,6 +628,12 @@ def corpo_do_pedido(item: dict, parcela: str, *, ou: str, conta_id: str, usuario
     dto["multipleConfiguredMatches"] = []
     return {"ouId": ou, "accountId": conta_id, "authenticatedUserId": usuario,
             "transactionDTO": dto}
+
+
+def mesmo_rateio(antes, depois) -> bool:
+    """O centro de custo do título continua o mesmo depois da baixa?"""
+    a, b = (_rateio(((t or {}).get("overview") or {}).get("costCentres")) for t in (antes, depois))
+    return bool(a) and a == b
 
 
 def baixa_certa(parcela, valor: int, dia: str, conta_id: str) -> bool:

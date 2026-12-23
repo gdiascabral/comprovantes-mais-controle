@@ -36,6 +36,8 @@ class Erp:
                          "pendingValue": 95.0, "paids": []} for x in parcs}
         self.envios, self.copias, self.outro = [], 0, so_com_o_outro_token
         self.ao_enviar = None
+        self.overview = {"accountName": "ALFA", "costCentres": [{"work": {"name": "RUA 1 QD 2 LT 3"}}],
+                         "description": "Placas"}
         self.vazio_ate_copiar = False
 
     def pedir(self, metodo, url, headers, corpo):
@@ -43,8 +45,7 @@ class Erp:
             assert metodo == "GET"
             ident = url.split("/payable-installments/")[1]
             if ident.endswith("/overview"):
-                return 200, {"accountName": "ALFA", "costCentres": [{"work": {"name": "RUA 1 QD 2 LT 3"}}],
-                             "description": "Placas"}
+                return 200, json.loads(json.dumps(self.overview))
             return 200, json.loads(json.dumps(self.parc[ident]))
         assert url.startswith(e.OFX) and corpo["ouId"] == "OU"
         if self.outro and headers["authorization"] != "novo":
@@ -293,3 +294,65 @@ def test_o_titulo_e_a_ultima_leitura_antes_do_envio(tmp_path):
 def test_pago_no_banco_e_aberto_no_erp_e_lido_pelo_html():
     erp = Erp()
     assert set(e.ler_parcelas(_acesso(erp), ["a", "b"])) == {"a", "b"}
+
+
+def _erp_parcelado():
+    erp = Erp(n=1, parcs=("a",))
+    erp.itens[0]["possibleMatches"][0]["costCentreDetails"][0]["value"] = 190.0
+    erp.overview.update(numberOfFinancingInstallments=2, costCentres=[
+        {"work": {"id": "w", "name": "RUA 1 QD 2 LT 3"}, "value": 190.0}])
+    return erp
+
+
+def test_parcelado_e_conciliado_e_o_titulo_fica_como_estava(tmp_path):
+    erp = _erp_parcelado()
+    r = _conciliar(erp, [_par("a")], tmp_path)
+    assert [x.situacao for x in r] == [e.OK] and len(erp.envios) == 1
+
+
+def test_parcelado_cujo_centro_de_custo_mudou_na_baixa_e_acusado(tmp_path):
+    erp = _erp_parcelado()
+
+    def estraga(corpo):
+        erp.overview["costCentres"][0]["value"] = 95.0
+    erp.ao_enviar = estraga
+    r = _conciliar(erp, [_par("a")], tmp_path)
+    assert r[0].situacao == e.INCERTO and "centro de custo" in r[0].motivo
+
+
+def test_parcelado_cujo_titulo_nao_se_rele_depois_da_baixa_e_acusado(tmp_path):
+    erp = _erp_parcelado()
+    erp.ao_enviar = lambda corpo: erp.overview.clear()
+    r = _conciliar(erp, [_par("a")], tmp_path)
+    assert r[0].situacao == e.INCERTO
+
+
+def test_parcelado_com_a_linha_do_rateio_dobrada_na_baixa_e_acusado(tmp_path):
+    erp = _erp_parcelado()
+    erp.ao_enviar = lambda corpo: erp.overview["costCentres"].append(erp.overview["costCentres"][0])
+    assert _conciliar(erp, [_par("a")], tmp_path)[0].situacao == e.INCERTO
+
+
+def test_parcelado_que_soma_a_parcela_tambem_e_conferido_depois(tmp_path):
+    erp = _erp_parcelado()
+    erp.itens[0]["possibleMatches"][0]["costCentreDetails"][0]["value"] = 95.0
+
+    def estraga(corpo):
+        erp.overview["costCentres"][0]["value"] = 95.0
+    erp.ao_enviar = estraga
+    assert _conciliar(erp, [_par("a")], tmp_path)[0].situacao == e.INCERTO
+
+
+@pytest.mark.parametrize("falhas, esperado", [(1, "ok"), (99, "incerto")])
+def test_navegador_que_cai_na_releitura_nao_perde_o_resultado(tmp_path, falhas, esperado):
+    erp, resta = _erp_parcelado(), [falhas]
+    pedir = erp.pedir
+
+    def cai(metodo, url, headers, corpo):
+        if url.endswith("/overview") and erp.envios and resta[0]:
+            resta[0] -= 1
+            raise RuntimeError("a página fechou")
+        return pedir(metodo, url, headers, corpo)
+    erp.pedir = cai
+    r = _conciliar(erp, [_par("a")], tmp_path)
+    assert [x.situacao for x in r] == [e.OK if esperado == "ok" else e.INCERTO]

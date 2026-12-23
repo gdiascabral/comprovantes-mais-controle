@@ -307,14 +307,93 @@ def test_reembolso_de_prenomes_comuns_casa_pelos_dois_nomes():
     assert casa("Pix enviado Jose Carlos Quintela") and not casa("Pix enviado Jose Mario Quintela")
 
 
-def test_titulo_parcelado_com_rateio_do_total_fica_de_fora():
-    s = sugestao("a")
-    s["costCentreDetails"][0]["value"] = 190.0
-    pares, sobras = rodar([item(-95, PIX, s)], {"a": lido()},
-                          ofx((-95, PIX, "Pix enviado Loja Zeta")))
-    assert pares == [] and "parcelado" in sobras[0].motivo
+def _parcelado(valores=(190.0,), no_titulo=(190.0,), parcelas=2, obra="w1"):
+    """A parcela é de 95; o centro de custo vem com o valor do título inteiro."""
+    cc = [{"work": {"id": "w1", "name": "RUA 1 QD 2 LT 3"}, "task": {"id": "t1"}, "value": v}
+          for v in valores]
+    t = lido()
+    t["overview"].update(numberOfFinancingInstallments=parcelas, costCentres=[
+        {"work": {"id": obra, "name": "RUA 1 QD 2 LT 3"}, "value": v} for v in no_titulo])
+    return item(-95, PIX, sugestao("a", costCentreDetails=cc)), t
+
+
+def _pedido(it, t):
+    return p.corpo_do_pedido(it, "a", ou="O", conta_id="C", usuario="U", titulo=t)
+
+
+@pytest.mark.parametrize("valores, no_titulo", [
+    ((190.0,), (190.0,)),               # uma obra
+    ((190.0, 190.0), (190.0,)),         # o ERP repete a linha uma vez por parcela
+    ((142.5, 142.5), (142.5, 142.5))])  # rateio de verdade em 3x
+def test_parcelado_vai_com_o_centro_de_custo_como_o_erp_mandou(valores, no_titulo):
+    it, t = _parcelado(valores, no_titulo)
+    pares, sobras = rodar([it], {"a": t}, ofx((-95, PIX, ZETA)))
+    assert [(x.parcela, x.certo) for x in pares] == [("a", True)] and sobras == []
+    cm = _pedido(it, t)["transactionDTO"]["configuredMatch"]
+    assert cm["value"] == -95 and [c["value"] for c in cm["costCentreDetails"]] == list(valores)
+
+
+@pytest.mark.parametrize("muda", [
+    dict(parcelas=1), dict(parcelas=None), dict(parcelas="2"), dict(no_titulo=(200.0,)),
+    dict(no_titulo=(None,)), dict(no_titulo=()), dict(obra="outra"), dict(obra=None),
+    dict(valores=(50.0,), no_titulo=(50.0,))])
+def test_rateio_que_nao_e_o_do_titulo_parcelado_fica_de_fora(muda):
+    it, t = _parcelado(**muda)
+    pares, sobras = rodar([it], {"a": t}, ofx((-95, PIX, ZETA)))
+    assert pares == [] and len(sobras) == 1
     with pytest.raises(p.FormatoNaoPrevisto):
-        p.corpo_do_pedido(item(-95, PIX, s), "a", ou="O", conta_id="C", usuario="U")
+        _pedido(it, t)
+
+
+@pytest.mark.parametrize("no_html, esperado", [(True, [("a", False)]), (False, [])])
+def test_boleto_de_parcelado_com_a_irma_de_outro_vencimento_so_pelo_html(no_html, esperado):
+    """As duas parcelas têm a mesma OC e o mesmo valor; a do dia nasce desmarcada."""
+    texto = "RUA 1 QD 2 LT 3 OC 77"
+    a, b = lido(oc="77"), lido(oc="77", venc="2027-01-22")
+    html = {"a": {"descricao": texto, "favorecido": "LOJA ZETA", "conta": CONTA}} if no_html else {}
+    memo = "DEB.CONV.PAGAMENTO"
+    pares, sobras = rodar([item(-95, memo, sugestao("a"), sugestao("b"))], {"a": a, "b": b},
+                          ofx((-95, memo, texto)), html)
+    assert [(x.parcela, x.certo) for x in pares] == esperado and len(sobras) == 1 - len(esperado)
+
+
+def test_sugestao_com_linha_do_rateio_faltando_fica_de_fora():
+    for valores, no_titulo in (((142.5,), (142.5, 142.5)), ((190.0,) * 3, (190.0,))):
+        it, t = _parcelado(valores, no_titulo)
+        assert rodar([it], {"a": t}, ofx((-95, PIX, ZETA)))[0] == []
+
+
+def test_o_rateio_dobrado_depois_da_baixa_nao_passa_por_igual():
+    _, antes = _parcelado()
+    _, dobrado = _parcelado(no_titulo=(190.0, 190.0))
+    assert p.mesmo_rateio(antes, antes) and not p.mesmo_rateio(antes, dobrado)
+    assert not p.mesmo_rateio(antes, {})
+
+
+def test_as_duas_parcelas_no_html_nao_se_escolhe():
+    texto, memo = "RUA 1 QD 2 LT 3 OC 77", "DEB.CONV.PAGAMENTO"
+    um = {"descricao": texto, "favorecido": "LOJA ZETA", "conta": CONTA}
+    pares, sobras = rodar([item(-95, memo, sugestao("a"), sugestao("b"))],
+                          {"a": lido(oc="77"), "b": lido(oc="77", venc="2026-12-15")},
+                          ofx((-95, memo, texto)), {"a": um, "b": um})
+    assert pares == [] and "outro título igual" in sobras[0].motivo
+
+
+def test_a_irma_nao_afrouxa_a_linha_igual_ja_conciliada():
+    texto, memo = "RUA 1 QD 2 LT 3 OC 77 PLACAS XYZW", "DEB.CONV.PAGAMENTO"
+    corte = texto[:p.CORTE_DO_NAME]
+    html = {"a": {"descricao": texto, "favorecido": "LOJA ZETA", "conta": CONTA}}
+    pares, _ = rodar([item(-95, memo, sugestao("a"), sugestao("b"))],
+                     {"a": lido(oc="77", desc="PLACAS XYZW"),
+                      "b": lido(oc="77", desc="PLACAS XYZW", venc="2027-01-22")},
+                     ofx((-95, memo, corte), (-95, memo, "OUTRA COISA")), html)
+    assert pares == []
+
+
+def test_parcelado_sem_o_titulo_lido_nao_vai():
+    it, _ = _parcelado()
+    with pytest.raises(p.FormatoNaoPrevisto):
+        p.corpo_do_pedido(it, "a", ou="O", conta_id="C", usuario="U")
 
 
 # --------------------------------------- revisão de dinheiro de 23/12/2026
