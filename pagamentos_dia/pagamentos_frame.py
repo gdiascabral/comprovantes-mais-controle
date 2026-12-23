@@ -763,8 +763,10 @@ class PagamentosDiaFrame(ttk.Frame):
         # A pessoa física sai de `lancamentos`, sem passar pelo passo 2: as
         # travas vindas da aba Pagamentos do dia valem aqui também.
         resultado = self.resultado
-        lancamentos = [i for i in self.lancamentos
-                       if str(i.get("id")) not in self._fora_ao_reapurar]
+        lancamentos, aviso_pf = html_pagamentos.sem_os_segurados(
+            self.lancamentos, self._fora_ao_reapurar)
+        if aviso_pf:
+            self._log(aviso_pf)
         pessoas = regras.carregar_confirmar()
         if pessoas:
             nomes = " e ".join(pessoas) if len(pessoas) <= 2 else ", ".join(pessoas)

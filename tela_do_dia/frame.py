@@ -2549,7 +2549,9 @@ class TelaDoDiaFrame(ttk.Frame):
         # A pessoa física sai no HTML por `lancamentos`, sem passar pela tela:
         # nem o adiantado (é só da PJ) nem o já agendado podem ir por ali.
         fora = set(self.leitura.adiantados) | self._ids_que_nao_saem()
-        lancamentos = [i for i in self.leitura.lancamentos if str(i.get("id")) not in fora]
+        lancamentos, aviso_pf = html_pagamentos.sem_os_segurados(self.leitura.lancamentos, fora)
+        if aviso_pf:
+            self._log(aviso_pf)
         # A escolha é a caixa do cartão 2: o `resultado` já vem sem os
         # reembolsos; aqui sai só a parte da pessoa física, que não passa
         # pela tela.
