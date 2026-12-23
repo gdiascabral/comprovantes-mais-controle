@@ -686,12 +686,20 @@ class RelatorioFrame(ttk.Frame):
                 self.q.put(("pasta_pronta", pasta_mes))
             self.q.put(("status", f"{len(feitos)} PDF(s) em "
                                   f"{str(pasta_mes).replace(chr(92), '/')}"))
+            parado = self._parar.is_set()
+            estado = ("erro" if falhas and not feitos else
+                      "atencao" if falhas or parado else "ok")
             widgets.registrar_atividade(
-                "rel", "Gerar os extratos", "ok",
-                f"{len(feitos)} PDF(s) do mês", {"pdfs": len(feitos)})
+                "rel", "Gerar os extratos", estado,
+                f"{len(feitos)} PDF(s) do mês"
+                + (f" · {len(falhas)} com problema" if falhas else "")
+                + (" · interrompido" if parado else ""),
+                {"pdfs": len(feitos), "falhas": len(falhas)})
         except Exception as e:
             self._log(f"[!] {e}")
             self.q.put(("status", "Não consegui gerar os extratos."))
+            widgets.registrar_atividade("rel", "Gerar os extratos", "erro",
+                                        f"parou por erro: {e}"[:120])
         finally:
             # A impressão deixa a página só com o modal: sem restaurar, as
             # outras abas encontrariam um navegador sem app nenhum.

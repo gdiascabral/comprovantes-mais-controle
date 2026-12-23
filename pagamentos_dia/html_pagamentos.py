@@ -931,6 +931,22 @@ def tirar_reembolsos(resultado, lancamentos, pessoas, overviews=None, incluidos=
     return novo, ficam_pf, tirados
 
 
+def sem_os_segurados(lancamentos, segurados) -> tuple[list[dict], str]:
+    """`(os que ficam, linha do Registro)`: tira do HTML da pessoa física o que
+    a aba Pagamentos do dia segura. A linha é "" quando nada em aberto da
+    pessoa física saiu — item escondido sem aviso é dinheiro que se perde."""
+    segurados = {str(i) for i in segurados or ()}
+    fora = [i for i in lancamentos or () if str(i.get("id")) in segurados]
+    ficam = [i for i in lancamentos or () if str(i.get("id")) not in segurados]
+    pf = [i for i in fora if not i.get("paid") and e_conta_pf(relatorio.nome_da_conta(i))]
+    if not pf:
+        return ficam, ""
+    total = sum((dinheiro(relatorio.valor_do_item(i)) for i in pf), Decimal(0))
+    return ficam, (f"  - fora do HTML da pessoa física: {len(pf)} item(ns), {reais(total)} "
+                   "(adiantado, já agendado ou desmarcado). Adiantado de pessoa física sai "
+                   "pela aba PF e Moura Dantas.")
+
+
 def itens_pessoa_fisica(lancamentos, anexos=None,
                         vencimento_padrao: date | None = None) -> list[dict]:
     """Os lançamentos A PAGAR da conta de pessoa física, no formato do modelo.

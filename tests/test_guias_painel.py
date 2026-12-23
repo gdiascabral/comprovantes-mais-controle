@@ -21,6 +21,12 @@ def _decisao(acao, **campos):
     return Decisao(guia=guia, acao=acao, categoria="Honorários", **campos)
 
 
+@pytest.fixture(autouse=True)
+def _confirma_o_lancar(monkeypatch):
+    """"Lançar o marcado" pergunta antes de gravar; aqui a resposta é Sim."""
+    monkeypatch.setattr(mod.messagebox, "askyesno", lambda *a, **k: True)
+
+
 @pytest.fixture
 def bloco(raiz):
     p = mod.GuiasPainel(raiz, aba=None, anx=None)

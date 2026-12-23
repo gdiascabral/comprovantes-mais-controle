@@ -178,7 +178,7 @@ class ConferenciaNaTela:
                                          parar=self._parar.is_set)
             self.q.put(("pronto", (caminho, confrontos)))
         except Exception as e:                               # noqa: BLE001
-            self.q.put(("falhou", f"[!] Conferir agendamentos: {e!r}"))
+            self.q.put(("parou", e))
         finally:
             self.q.put(("fim", None))
 
@@ -209,6 +209,12 @@ class ConferenciaNaTela:
                     ca.abrir_janela(self.b_conferir.winfo_toplevel(), *valor)
                 elif tipo == "falhou":
                     self.tela._log(valor)
+                elif tipo == "parou":
+                    # Só no Registro a falha passava batida: o botão voltava ao
+                    # normal como se tivesse dado certo (23/12/2026).
+                    self.tela._log(f"[!] Conferir agendamentos: {valor!r}")
+                    messagebox.showwarning(TITULO, widgets.recado_de_erro(
+                        valor, "Conferir agendamentos parou antes do fim. Nada foi marcado por causa disto."))
                 elif tipo == "fim":
                     self.b_conferir.configure(state="normal")
         except queue.Empty:

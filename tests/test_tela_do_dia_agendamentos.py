@@ -228,7 +228,7 @@ def test_thread_que_estoura_ainda_religa_o_botao(tmp_path, monkeypatch):
     tela = _Tela(tmp_path)
     c = _conf(tela)
     c._t_conferir(Path("x.html"), [], [], HOJE, HOJE)
-    assert [c.q.get_nowait()[0] for _ in range(2)] == ["falhou", "fim"]
+    assert [c.q.get_nowait()[0] for _ in range(2)] == ["parou", "fim"]
 
 
 def test_fim_religa_o_botao_e_pronto_abre_a_janela(tmp_path, monkeypatch):

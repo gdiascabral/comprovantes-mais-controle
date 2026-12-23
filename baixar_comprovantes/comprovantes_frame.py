@@ -394,7 +394,12 @@ class ComprovantesFrame(ttk.Frame):
                         (f"{c['banco']}:{c['conta']}", "parado", {})))
 
     def _trabalhar(self, inicio: str, fim: str, destino: Path):
-        """Roda fora da thread da tela. Só fala com ela pela fila."""
+        """Roda fora da thread da tela. Só fala com ela pela fila.
+
+        Os dois bancos têm cada um o seu `try`: o Sicoob cair não pode impedir
+        o Inter (o "Parar" continua valendo entre os dois)."""
+        erros: set[str] = set()          # linhas "banco:conta" que não saíram
+        feitas_keys: set[str] = set()    # linhas que já têm desfecho
         try:
             from baixar_comprovantes import ja_baixados
             from baixar_comprovantes import sicoob_baixar as sicoob
@@ -431,8 +436,10 @@ class ComprovantesFrame(ttk.Frame):
                         self.q.put(("situacao", (chave, "qr", {})))
                         return r
                     feitas["n"] += 1
+                    feitas_keys.add(chave)
                     self.q.put(("progresso", (feitas["n"], len(do_sicoob))))
                     if not r.ok:
+                        erros.add(chave)
                         self.q.put(("situacao", (chave, "erro", {"motivo": r.motivo})))
                     elif not r.baixados:
                         self.q.put(("situacao", (chave, "vazio", {})))
@@ -453,15 +460,30 @@ class ComprovantesFrame(ttk.Frame):
                     if r is None:
                         self._marcar_parados([c])
                     elif "nenhum dos logins" in r.motivo:
+                        erros.add(f"Sicoob:{c['conta']}")
                         self.q.put(("situacao", (f"Sicoob:{c['conta']}", "erro",
                                                  {"motivo": r.motivo})))
-            self._fazer_inter(inicio, fim, destino)
-            self.q.put(("fim", None))
         except Exception as e:                               # noqa: BLE001
-            self.q.put(("log", f"[!] {e}"))
-            self.q.put(("fim", None))
+            self.q.put(("log", f"[!] Sicoob parou por erro: {e}"))
+            self._marcar_erro("Sicoob", feitas_keys, erros)
+        try:
+            erros |= self._fazer_inter(inicio, fim, destino, feitas_keys) or set()
+        except Exception as e:                               # noqa: BLE001
+            self.q.put(("log", f"[!] Inter parou por erro: {e}"))
+            self._marcar_erro("Inter", feitas_keys, erros)
+        self.q.put(("fim", len(erros) or None))
 
-    def _fazer_inter(self, inicio: str, fim: str, destino: Path):
+    def _marcar_erro(self, banco: str, feitas: set, erros: set) -> None:
+        """As linhas marcadas do banco que ficaram sem desfecho viram erro."""
+        for c in self.linhas.values():
+            chave = f"{c['banco']}:{c['conta']}"
+            if c["banco"] == banco and c["marcada"] and chave not in feitas:
+                erros.add(chave)
+                self.q.put(("situacao", (chave, "erro",
+                                         {"motivo": "não baixou: parou por erro"})))
+
+    def _fazer_inter(self, inicio: str, fim: str, destino: Path,
+                     feitas: set | None = None) -> set:
         """Uma conta, um login, uma leitura de QR — nessa ordem, uma de cada vez.
 
         Não dá para adiantar: o Inter pede o código a cada abertura, e duas
@@ -472,11 +494,13 @@ class ComprovantesFrame(ttk.Frame):
 
         do_inter = [c for c in self.linhas.values()
                     if c["banco"] == "Inter" and c["marcada"]]
+        erros: set = set()
+        feitas = set() if feitas is None else feitas
         if not do_inter:
-            return
+            return erros
         if self._parar.is_set():
             self._marcar_parados(do_inter)
-            return
+            return erros
         self.q.put(("log", f"Inter: {len(do_inter)} conta(s), um login cada. Confira a "
                            "empresa escolhida no app do celular antes de ler cada QR."))
         from conciliacao_dia.extratos_inter_mes import nomes_do_login
@@ -490,11 +514,18 @@ class ComprovantesFrame(ttk.Frame):
             self.q.put(("situacao", (chave, "qr", {})))
             self.q.put(("progresso", (i, len(do_inter))))
             self.q.put(("log", f"\nInter — {c['conta']}: escaneie o QR."))
-            _, razoes = nomes_do_login(
-                contas_inter.ContaInter(c["conta"], c["empresa"]), empresas)
-            r = inter.baixar(c["conta"], inicio, fim, destino, razoes=razoes,
-                             log=lambda m: self.q.put(("log", m)))
+            try:
+                _, razoes = nomes_do_login(
+                    contas_inter.ContaInter(c["conta"], c["empresa"]), empresas)
+                r = inter.baixar(c["conta"], inicio, fim, destino, razoes=razoes,
+                                 log=lambda m: self.q.put(("log", m)))
+            except Exception as e:                           # noqa: BLE001
+                # Ex.: o Chrome não abre. Uma conta não derruba a fila.
+                r = inter.Resultado(conta=c["conta"])
+                r.motivo = f"erro inesperado: {e}"
+            feitas.add(chave)
             if not r.ok:
+                erros.add(chave)
                 self.q.put(("log", f"  ⚠ Inter {c['conta']}: {r.motivo}"))
                 self.q.put(("situacao", (chave, "erro", {"motivo": r.motivo})))
             elif not r.baixados:
@@ -502,6 +533,17 @@ class ComprovantesFrame(ttk.Frame):
             else:
                 self.q.put(("situacao",
                             (chave, "ok", {"n": len(r.baixados)})))
+        return erros
+
+    def ocupado(self) -> str | None:
+        """O que esta aba está fazendo agora, ou None (mesma forma das outras)."""
+        if self.worker and not self.worker.done():
+            return "Baixar comprovantes"
+        return None
+
+    def fechar(self):
+        """Ao sair do app: a fila não começa a próxima conta."""
+        self._parar.set()
 
     # ------------------------------------------------------- a tela reage
     def _drenar(self):
@@ -520,8 +562,13 @@ class ComprovantesFrame(ttk.Frame):
                 elif tipo == "fim":
                     self.b_ir.configure(state="normal")
                     self.b_parar.configure(state="disabled")
-                    self.lbl.configure(text="Parado." if self._parar.is_set()
-                                       else "Pronto.")
+                    if valor:
+                        texto = (f"Parou por erro em {valor} conta(s) — veja o "
+                                 "Registro e baixe de novo só essas.")
+                        self._log(f"[!] {texto}")
+                    else:
+                        texto = "Parado." if self._parar.is_set() else "Pronto."
+                    self.lbl.configure(text=texto)
         except queue.Empty:
             pass
         self.after(150, self._drenar)

@@ -273,6 +273,8 @@ class _Nuvem:
     def pagamentos_a_mao(self, dia): return []
     def agendados_do_dia(self, dia): return self._hoje
     def agendados_em_aberto(self): return self._abertos
+    def agendados_dos_lancamentos(self, ids):
+        return [a for a in self._abertos if a["lancamento_id"] in ids]
     def respostas(self, ids): return [r for r in self._resp if r["agendado_id"] in ids]
     def nomes_curtos(self): return {"Conta Alfa - Banco": "Alfa"}
     def lista_anterior(self, dia): return [{"conta": "Conta Alfa - Banco", "ordinal": 1}]

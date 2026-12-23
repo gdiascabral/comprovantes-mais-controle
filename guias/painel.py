@@ -18,7 +18,7 @@ import time
 import tkinter as tk
 import webbrowser
 from collections import Counter
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 import util
 import widgets
@@ -492,6 +492,16 @@ class GuiasPainel(ttk.Frame):
             # desfaria a parada que o dono pediu para ele.
             self.aba._log(f"[!] {self.aba.ocupado()} está rodando; espere "
                           f"terminar antes de lançar no Mais Controle.")
+            return
+        criar = sum(1 for d in alvo if d.acao == CRIAR)
+        total = sum((d.guia.valor or 0) for d in alvo)
+        sem_valor = sum(1 for d in alvo if d.guia.valor is None)
+        if not messagebox.askyesno(
+                "Lançar o marcado",
+                f"Gravar no Mais Controle: {criar} título(s) a criar e "
+                f"{len(alvo) - criar} a alterar, somando {widgets.brl(total)}"
+                + (f" ({sem_valor} sem valor lido)" if sem_valor else "")
+                + "?\n\nIsso escreve no sistema.", default="no"):
             return
         ano, mes = self.periodo
         if self.aba is not None:

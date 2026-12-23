@@ -318,6 +318,9 @@ class AnexarFrame(ttk.Frame):
         self._encerrando = False
         self.ultimo_relatorio = None
         self.pagos = []                      # registros de montar_pagos()
+        self._datas_buscadas = None          # período dos `pagos` da tela
+        self._simulando = False              # a rodada atual é "Simular"?
+        self._nao_tentados = 0               # casados que o "Parar" deixou
         self.vars_contas: dict[str, tk.BooleanVar] = {}
 
         hoje = date.today()
@@ -481,6 +484,8 @@ class AnexarFrame(ttk.Frame):
         widgets.registro_elastico(self.reg, self.log)
         corpo.encaixar(acao, self.reg)
         self._alternar_modo()
+        for v in (self.v_ini, self.v_fim):
+            v.trace_add("write", self._datas_mudaram)
 
     def _mostrar_placeholder(self):
         self.log.delete("1.0", "end")
@@ -508,6 +513,15 @@ class AnexarFrame(ttk.Frame):
         self.q.put(("log", msg))
 
     # ---------------------------------------------------------------- etapa 1
+    def _datas_mudaram(self, *_):
+        """Período novo: os pagos da tela são do período antigo."""
+        if self.worker and not self.worker.done():
+            return          # quem está rodando ainda usa `pagos`; `executar` confere
+        if self.pagos and self.v_modo.get() == "auto":
+            self.pagos = []
+            self.b2.config(state="disabled")
+            self.lbl.config(text="O período mudou — clique em Buscar pagamentos.")
+
     def abrir_mc(self):
         if self.worker and not self.worker.done():
             return
@@ -1339,6 +1353,12 @@ class AnexarFrame(ttk.Frame):
         if self.v_modo.get() == "auto" and not Path(self.v_pasta.get() or "").is_dir():
             messagebox.showerror("Erro", "Selecione a pasta dos PDFs renomeados."); return
         self.b1.config(state="disabled")
+        # Busca nova: os pagos do período antigo não podem ser casados se ela
+        # falhar. No modo "Por lista" o botão não depende deles.
+        self.pagos = []
+        self._datas_buscadas = (self.v_ini.get(), self.v_fim.get())
+        if self.v_modo.get() == "auto":
+            self.b2.config(state="disabled")
         self.log.delete("1.0", "end"); self._ph = False
         self.lbl.config(text="Conectando...")
         self.pb.config(mode="indeterminate")
@@ -1478,6 +1498,10 @@ class AnexarFrame(ttk.Frame):
                 messagebox.showerror("Erro", "Selecione a lista (.csv/.xlsx)."); return
             alvo, args = self._t_lista, (pasta, lista, simular)
         else:
+            buscadas = getattr(self, "_datas_buscadas", None)
+            if buscadas and buscadas != (self.v_ini.get(), self.v_fim.get()):
+                self.pagos = []
+                self.b2.config(state="disabled")
             if not self.pagos:
                 messagebox.showerror("Erro", "Primeiro clique em \"1. Buscar pagamentos\"."); return
             contas_sel = {c for c, v in self.vars_contas.items() if v.get()}
@@ -1545,6 +1569,8 @@ class AnexarFrame(ttk.Frame):
                 simular: bool):
         inicio = time.time()
         self._log(f"⏱ Etapa 3 — início: {time.strftime('%H:%M:%S')}")
+        self._simulando, self._nao_tentados = simular, 0
+        resultados, duvidas, sem_par = [], [], []
         try:
             if not contas_sel:
                 self._log("[!] Nenhuma conta marcada."); self.q.put(("reabilitar2", None)); return
@@ -1671,7 +1697,6 @@ class AnexarFrame(ttk.Frame):
                     certezas += resolvidas
                     duvidas = [p for p in duvidas if p["status"] == "DUVIDA"]
 
-            resultados = []
             self.q.put(("max", len(certezas)))
             pasta = Path(pasta_pdfs)
             for i, pe in enumerate(certezas, 1):
@@ -1687,23 +1712,48 @@ class AnexarFrame(ttk.Frame):
                               dry_run=simular, valores=vals, log=self._log)
                 pe["resultado"] = r
                 resultados.append(pe)
-                self.q.put(("prog", (i, sum(1 for x in resultados if not x["resultado"].startswith("erro")), 0)))
+                ok = sum(1 for x in resultados if x["resultado"] in RESULTADOS_OK)
+                self.q.put(("prog", (i, ok, i - ok)))
                 self._log(f"[{i}/{len(certezas)}] {_fmt_val(pe['valor'])}  {pe['pdf']}  -> {r}")
 
             saida = self._relatorio(resultados, duvidas, sem_par, pasta_pdfs)
             ok = sum(1 for x in resultados if x["resultado"] in RESULTADOS_OK)
             self._log(f"⏱ Anexos: {_fmt_dur(time.time() - ini_anexar)}")
-            self._log(f"\nConcluído. Anexados/ok: {ok} de {len(certezas)}. Relatório: {saida}")
+            self._nao_tentados = len(certezas) - len(resultados)
+            erros = len(resultados) - ok
+            if simular:
+                self._log("\nSIMULAÇÃO: nada foi enviado.")
+            self._log(f"\nConcluído. Anexados/ok: {ok} de {len(certezas)}"
+                      + (f", {erros} com erro ou não confirmado(s)" if erros else "")
+                      + f". Relatório: {saida}")
             self._log(f"⏱ Etapa 3 — fim: {time.strftime('%H:%M:%S')} "
                       f"(total: {_fmt_dur(time.time() - inicio)})")
             self.q.put(("fim", (ok, len(certezas), len(duvidas), len(sem_par), saida)))
         except Exception as e:
             self._log(_texto_do_erro(e))
+            self._parou_por_erro(resultados, duvidas, sem_par, pasta_pdfs)
             self.q.put(("reabilitar2", None))
+
+    def _parou_por_erro(self, resultados, duvidas, sem_par, pasta_pdfs):
+        """Exceção no meio: diz quanto já subiu e grava o relatório parcial."""
+        ok = sum(1 for x in resultados if x.get("resultado") in RESULTADOS_OK)
+        saida = ""
+        if resultados:
+            try:
+                saida = self._relatorio(resultados, duvidas, sem_par, pasta_pdfs)
+                self._log(f"Relatório parcial: {saida}")
+            except Exception as e:                          # noqa: BLE001
+                self._log("[aviso] não gravei o relatório parcial: "
+                          + _texto_do_erro(e))
+        self._log("Parou por erro. Confira no Mais Controle o lançamento em que "
+                  "parou: o comprovante dele pode ter subido.")
+        self.q.put(("parou", (ok, saida)))
 
     def _t_lista(self, pasta_pdfs: str, lista: str, simular: bool):
         inicio = time.time()
         self._log(f"⏱ Início: {time.strftime('%H:%M:%S')}")
+        self._simulando, self._nao_tentados = simular, 0
+        ok, feitos = 0, 0
         try:
             pasta_pdfs = (pasta_pdfs or "").strip() or None
             tarefas = planilha.carregar_tarefas(Path(lista),
@@ -1711,7 +1761,6 @@ class AnexarFrame(ttk.Frame):
             self._log(f"{len(tarefas)} linha(s) na lista. Simular={simular}")
             self.garantir_sessao()
             self.q.put(("max", len(tarefas)))
-            ok = 0
             for i, t in enumerate(tarefas, 1):
                 if self._checar_pausa():
                     self._log("⏹ Interrompido pelo usuário.")
@@ -1729,14 +1778,21 @@ class AnexarFrame(ttk.Frame):
                                   log=self._log)
                 if r in RESULTADOS_OK:
                     ok += 1
+                feitos = i
                 self.q.put(("prog", (i, ok, i - ok)))
                 self._log(f"[{i}/{len(tarefas)}] {t['valor']}  {t['arquivo_bruto']}  -> {r}")
+            self._nao_tentados = len(tarefas) - feitos
+            if simular:
+                self._log("\nSIMULAÇÃO: nada foi enviado.")
             self._log(f"\nConcluído: {ok}/{len(tarefas)} ok.")
             self._log(f"⏱ Fim: {time.strftime('%H:%M:%S')} — tempo total: "
                       f"{_fmt_dur(time.time() - inicio)}")
             self.q.put(("fim", (ok, len(tarefas), 0, 0, "")))
         except Exception as e:
             self._log(_texto_do_erro(e))
+            self._log("Parou por erro. Confira no Mais Controle o lançamento em "
+                      "que parou: o comprovante dele pode ter subido.")
+            self.q.put(("parou", (ok, "")))
             self.q.put(("reabilitar2", None))
 
     # ---------------------------------------------------------------- saída
@@ -1811,9 +1867,15 @@ class AnexarFrame(ttk.Frame):
                     self.pb.config(mode="determinate", value=0)
                     self._montar_contas(val)
                     self.b1.config(state="normal")
-                    self.b2.config(state="normal")
-                    self.lbl.config(text="Contas carregadas. Marque as "
-                                         "desejadas e clique em Casar e anexar.")
+                    buscadas = getattr(self, "_datas_buscadas", None)
+                    if buscadas and buscadas != (self.v_ini.get(), self.v_fim.get()):
+                        self.pagos = []          # mudaram durante a busca
+                        self.lbl.config(text="O período mudou — clique em "
+                                             "Buscar pagamentos.")
+                    else:
+                        self.b2.config(state="normal")
+                        self.lbl.config(text="Contas carregadas. Marque as "
+                                             "desejadas e clique em Casar e anexar.")
                 elif kind == "reabilitar0":
                     self.b0.config(state="normal")
                 elif kind == "reabilitar":
@@ -1825,6 +1887,8 @@ class AnexarFrame(ttk.Frame):
                     self.b2.config(state="normal")
                     self.b_pause.config(text="⏸ Pausar", state="disabled")
                     self.b_stop.config(state="disabled")
+                elif kind == "parou":
+                    self._mostrar_parada(*val)
                 elif kind == "duvidas":
                     self._janela_duvidas(*val)
                 elif kind == "fim":
@@ -1835,20 +1899,32 @@ class AnexarFrame(ttk.Frame):
                     if saida:
                         self.ultimo_relatorio = saida
                         self.b_rel.config(state="normal")
+                    # Erro é o que foi tentado e não deu certo (o "Parar"
+                    # deixa casados sem tentar, e esses não são erro).
+                    erros = max(tot - ok - getattr(self, "_nao_tentados", 0), 0)
+                    simulando = getattr(self, "_simulando", False)
                     self.barra_exec.terminou(
-                        f"Concluído: {ok}/{tot} ok"
+                        ("SIMULAÇÃO: nada foi enviado · " if simulando else "")
+                        + f"Concluído: {ok}/{tot} ok"
+                        + (f" | {erros} com erro" if erros else "")
                         + (f" | {duv} dúvidas, {sp} sem par" if duv or sp else ""))
                     # O "Anexados no mês" do Início sai daqui: quem contou foi
                     # esta rotina, e recontar custaria outra sessão do ERP.
-                    widgets.registrar_atividade(
-                        self.ATIVIDADE, "Casar e anexar",
-                        "atencao" if (duv or sp) else "ok",
-                        f"{ok} de {tot} anexado(s)"
-                        + (f" · {duv} em dúvida, {sp} sem par" if duv or sp
-                           else ""),
-                        {"anexados": ok, "pagos": tot, "duvidas": duv,
-                         "sem_par": sp})
+                    if not simulando:
+                        self._anotar(
+                            "atencao" if (duv or sp or erros) else "ok",
+                            f"{ok} de {tot} anexado(s)"
+                            + (f" · {erros} com erro" if erros else "")
+                            + (f" · {duv} em dúvida, {sp} sem par" if duv or sp
+                               else ""),
+                            {"anexados": ok, "pagos": tot, "duvidas": duv,
+                             "sem_par": sp, "erros": erros})
                     msg = f"Anexados/ok: {ok} de {tot}"
+                    if simulando:
+                        msg = "SIMULAÇÃO: nada foi enviado.\n\n" + msg
+                    if erros:
+                        msg += (f"\nCom erro ou não confirmados: {erros} — veja "
+                                "o relatório e confira no Mais Controle.")
                     if duv or sp:
                         msg += f"\nDúvidas: {duv}\nSem par: {sp}"
                     if saida:
@@ -1864,6 +1940,25 @@ class AnexarFrame(ttk.Frame):
             config.diag(f"_drain (Anexar) falhou: {e!r}")
         finally:
             self.after(150, self._drain)
+
+    def _anotar(self, resultado: str, detalhe: str, numeros: dict) -> None:
+        widgets.registrar_atividade(self.ATIVIDADE, "Casar e anexar", resultado,
+                                    detalhe, numeros)
+
+    def _mostrar_parada(self, ok: int, saida: str) -> None:
+        self.pb.stop()
+        self.pb.config(mode="determinate", value=0)
+        simulando = getattr(self, "_simulando", False)
+        frase = ("SIMULAÇÃO: nada foi enviado · parou por erro" if simulando
+                 else f"Parou por erro, {ok} já anexado(s)")
+        self.lbl.config(text=frase + " — veja o Registro.")
+        if saida:
+            self.ultimo_relatorio = saida
+            self.b_rel.config(state="normal")
+        if not simulando:
+            self._anotar("erro", frase, {"anexados": ok})
+        messagebox.showwarning("Parou por erro", frase + "."
+                               + (f"\n\nRelatório parcial:\n{saida}" if saida else ""))
 
     def fechar(self):
         """Fecha o navegador e a thread de trabalho (chamar ao sair do app).

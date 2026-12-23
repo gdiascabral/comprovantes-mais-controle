@@ -661,7 +661,8 @@ class AcessoriasFrame(ttk.Frame):
                 "Enviar ao escritório",
                 f"Vou criar {len(pendentes)} solicitação(ões) no portal, "
                 f"com {total_mb} de anexo no total:\n\n{nomes}\n\n"
-                "Isso não se desfaz daqui. Enviar agora?"):
+                "Isso não se desfaz daqui. Enviar agora?",
+                default="no", icon="warning"):
             self._log("\nEnvio cancelado.")
             return
 

@@ -123,6 +123,45 @@ def pendentes(agendados, respostas) -> list[Agendado]:
             if a.id not in ult or ult[a.id].resposta not in FINAIS]
 
 
+def pagos_sem_baixa(agendados, respostas, titulos: dict) -> list[Agendado]:
+    """Os respondidos "Pago" cujo título segue no ERP devendo MAIS do que
+    sobraria com a baixa de tudo o que foi pago: falta baixa. Sem isto o
+    título voltava livre no dia em que vence e saía de novo para pagar
+    (revisão de dinheiro, 23/12/2026). Conta a SOMA dos pagos do mesmo título
+    agendados com a mesma dívida: dois boletos de 500 de um título de 1.000
+    com uma baixa só ainda seguram. Baixa completa do que se pagou solta, e o
+    resto é dívida de verdade."""
+    ult, saida = ultima_resposta(respostas), []
+    pago: dict[tuple, Decimal] = {}
+    for a in agendados:
+        if a.id in ult and ult[a.id].resposta == "pago":
+            chave = (a.lancamento_id, _dinheiro(a.foto.get("em_aberto")))
+            pago[chave] = pago.get(chave, Decimal(0)) + a.valor
+    for a in agendados:
+        titulo = titulos.get(a.lancamento_id)
+        if (not a.lancamento_id or titulo is None or titulo.get("paid")
+                or a.id not in ult or ult[a.id].resposta != "pago"):
+            continue
+        agora, antes = _dinheiro(titulo.get("remainingValue")), _dinheiro(a.foto.get("em_aberto"))
+        # Sem um dos dois valores não há prova da baixa: segura.
+        if (agora is None or antes is None
+                or agora > max(antes - pago[(a.lancamento_id, antes)], Decimal(0))):
+            saida.append(a)
+    return saida
+
+
+def ler_pagos_sem_baixa(nuvem, titulos) -> list[Agendado]:
+    """Pergunta à nuvem pelos lançamentos em aberto desta leitura."""
+    abertos = {str(i.get("id")): i for i in titulos or () if i.get("id") and not i.get("paid")}
+    if not abertos:
+        return []
+    ags = [Agendado.de_linha(x) for x in nuvem.agendados_dos_lancamentos(abertos)]
+    if not ags:
+        return []
+    return pagos_sem_baixa(ags, [Resposta.de_linha(x) for x in
+                                 nuvem.respostas([a.id for a in ags])], abertos)
+
+
 def situacao(ag, titulo, envio=None, *, relido=True, prova_extra="",
              existe=None) -> Situacao:
     """O que a tela mostra para um pendente. `titulo` = o item do ERP relido

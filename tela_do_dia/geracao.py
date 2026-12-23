@@ -354,6 +354,66 @@ def ids_tirados_pela_caixa(conferencia) -> frozenset:
                      if e.acao == cf.DESMARCAR and e.motivo == MOTIVO_SEM_REEMBOLSO)
 
 
+#: Lançamento com agendado de OUTRO dia ainda esperando resposta (revisão de
+#: dinheiro, 29/10/2026): o boleto adiantado volta no Buscar do dia em que
+#: vence, e o HTML novo não sabe do "já paguei" do outro dia.
+PREFIXO_JA_AGENDADO = "já agendado em "
+
+
+def sem_ja_agendados(conferencia, pendentes, dia, pagos=()):
+    """`(conferência, tirados)`: cada lançamento com agendado de OUTRO dia
+    (antes ou depois de `dia`, que pode ser um ATÉ no passado) ainda pendente (sem resposta, ou "reagendado") ganha um
+    DESMARCAR local, como a caixa dos reembolsos — some do a pagar, da
+    planilha, do HTML, da remessa e do "Marcar agendados", nada vai à
+    nuvem. Para pagar de novo, responde-se "Não saiu…" no cartão
+    "Agendados a confirmar" e busca-se de novo.
+
+    `pagos`: os respondidos "Pago" que seguem sem baixa no ERP
+    (`agendados.pagos_sem_baixa`), de qualquer dia, o de hoje inclusive: o
+    dinheiro já saiu. Saem pelo mesmo caminho; voltam sozinhos
+    quando não houver mais dúvida (a baixa entra)."""
+    decisoes = conferencia.decisoes
+    alvos = {}
+    ja_pagos = {id(a) for a in pagos or ()}
+    for item in (*(pendentes or ()), *(pagos or ())):
+        a = item[0] if isinstance(item, tuple) else item
+        ident = str(getattr(a, "lancamento_id", "") or "")
+        if not ident or ident in alvos or (a.dia == dia and id(a) not in ja_pagos):
+            continue
+        d = decisoes.get(ident)
+        if d is not None and d.desmarcado:
+            continue
+        alvos[ident] = a
+    if not alvos:
+        return conferencia, []
+    base = max((e.id for e in conferencia.eventos), default=0)
+    extra = tuple(cf.Evento(id=base + 1 + i, alvo=ident, conta="", acao=cf.DESMARCAR,
+                            motivo=f"{PREFIXO_JA_AGENDADO}{a.dia:%d/%m}" + (
+                                " e respondido «Pago» — falta a baixa no ERP"
+                                if id(a) in ja_pagos else " — responda em "
+                                "«Agendados a confirmar» (Não saiu… para pagar de novo)"))
+                  for i, (ident, a) in enumerate(alvos.items()))
+    tirados = [f"{a.favorecido or '?'} — {html_pagamentos.reais(a.valor)} — "
+               f"já agendado em {a.dia:%d/%m}"
+               + (" e respondido «Pago»: dê a baixa no ERP" if id(a) in ja_pagos
+                  else ": responda em Agendados a confirmar") for a in alvos.values()]
+    return replace(conferencia, eventos=tuple(conferencia.eventos) + extra), tirados
+
+
+def so_pela_tela(conferencia_da_nuvem, conferencia_que_vale, alvo) -> str:
+    """"caixa" (reembolso desligado), "agendado" (já agendado noutro dia) ou
+    "": o alvo está desmarcado só pela memória da tela, e aí ela recusa
+    mexer nele — o "Desfazer" gravaria na nuvem um DESFAZER de verdade."""
+    if so_pela_caixa(conferencia_da_nuvem, conferencia_que_vale, alvo):
+        return "caixa"
+    d = conferencia_que_vale.decisoes.get(alvo)
+    if d is None or not d.desmarcado or not (d.motivo_desmarcar or "").startswith(
+            PREFIXO_JA_AGENDADO):
+        return ""
+    real = conferencia_da_nuvem.decisoes.get(alvo)
+    return "agendado" if real is None or not real.desmarcado else ""
+
+
 def so_pela_caixa(conferencia_da_nuvem, conferencia_que_vale, alvo) -> bool:
     """O alvo está desmarcado SÓ pela caixa dos reembolsos? Aí a tela recusa
     mexer nele (revisão de dinheiro, 28/10/2026): o "Desfazer" gravaria na

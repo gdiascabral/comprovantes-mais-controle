@@ -104,6 +104,17 @@ class DiaNaNuvem:
     def agendados_em_aberto(self):
         return rest.ler(EM_ABERTO, self._token, filtro="order=dia.asc,id.asc")
 
+    def agendados_dos_lancamentos(self, ids) -> list[dict]:
+        """Todo agendado (respondido ou não) destes lançamentos do ERP. Id fora
+        do formato do ERP não vai para o filtro da consulta."""
+        ids = sorted({str(i) for i in ids if str(i or "").replace("-", "").isalnum()})
+        saida = []
+        for i in range(0, len(ids), LOTE):
+            bloco = ",".join(ids[i:i + LOTE])
+            saida.extend(rest.ler(AGENDADO, self._token,
+                                  filtro=f"lancamento_id=in.({bloco})&order=id.asc"))
+        return saida
+
     def respostas(self, ids) -> list[dict]:
         ids = sorted({int(i) for i in ids})
         saida = []

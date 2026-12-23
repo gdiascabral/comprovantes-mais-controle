@@ -73,7 +73,7 @@ def test_a_thread_que_estoura_diz_e_termina(monkeypatch):
     monkeypatch.setattr(asi, "ler", quebra)
     p = _peca(SimpleNamespace(_log=lambda *a: None))
     p._t_ler([], {"1": "C"}, {}, date(2026, 10, 27), date(2026, 10, 29))
-    assert p.q.get_nowait()[0] == "falhou" and p.q.get_nowait() == ("fim", None)
+    assert p.q.get_nowait()[0] == "parou" and p.q.get_nowait() == ("fim", None)
 
 
 def test_o_app_cruza_as_travas_do_sicoob_com_o_autenticar():

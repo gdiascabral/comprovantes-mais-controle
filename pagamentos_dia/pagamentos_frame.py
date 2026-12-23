@@ -394,7 +394,19 @@ def resumo_da_prontidao(conferencias, erro: str = "") -> tuple[str, str]:
                        f"{pendentes} com pendência")
 
 
+def falha_da_remessa(empresa, marcados, motivo) -> str:
+    """A linha do aviso: qual conta, quanto dinheiro ficou parado e por quê."""
+    return (f"{empresa}: {len(marcados)} pagamento(s), "
+            f"{relatorio.brl(sum(c.valor for c in marcados))} — {motivo}")
+
+
 class PagamentosDiaFrame(ttk.Frame):
+    #: Os ids que a aba Pagamentos do dia segura e o passo 2 daqui não conhece
+    #: (adiantados, já agendados, desmarcados) — ver `receber_apuracao`.
+    _fora_ao_reapurar: frozenset = frozenset()
+    #: A lista veio da aba Pagamentos do dia, só com os em aberto.
+    _so_abertos = False
+
     def __init__(self, master, anexar_frame):
         super().__init__(master)
         self.anx = anexar_frame          # dono do navegador e da thread
@@ -748,7 +760,13 @@ class PagamentosDiaFrame(ttk.Frame):
         # a pergunta vem toda vez, e "Não" tira as linhas delas dos dois
         # HTMLs. Os nomes ficam no arquivo, fora do repositório. Sem nomes,
         # não há o que perguntar.
-        resultado, lancamentos = self.resultado, self.lancamentos
+        # A pessoa física sai de `lancamentos`, sem passar pelo passo 2: as
+        # travas vindas da aba Pagamentos do dia valem aqui também.
+        resultado = self.resultado
+        lancamentos, aviso_pf = html_pagamentos.sem_os_segurados(
+            self.lancamentos, self._fora_ao_reapurar)
+        if aviso_pf:
+            self._log(aviso_pf)
         pessoas = regras.carregar_confirmar()
         if pessoas:
             nomes = " e ".join(pessoas) if len(pessoas) <= 2 else ", ".join(pessoas)
@@ -1131,6 +1149,14 @@ class PagamentosDiaFrame(ttk.Frame):
                 elif tipo == "remessa_gerada":
                     self.ultimas_remessas = list(valor)
                     self.b_abrir_rem.configure(state="normal")
+                elif tipo == "remessa_falhou":
+                    quantos, falhas = valor
+                    messagebox.showwarning(
+                        "Remessa incompleta",
+                        f"{quantos} arquivo(s) gravado(s), mas {len(falhas)} conta(s) ficaram "
+                        "SEM arquivo:\n\n" + "\n\n".join(f"• {f}" for f in falhas[:8])
+                        + "\n\nOs pagamentos delas NÃO vão ao banco. Corrija o motivo e gere "
+                          "só essas contas de novo.")
                 elif tipo == "baixa":
                     # A baixa mexe no ERP: o desfecho não pode ficar só no log,
                     # que rola e some. Falha aparece com o motivo de cada uma.
@@ -1200,6 +1226,7 @@ class PagamentosDiaFrame(ttk.Frame):
 
             # Rede de segurança: se a API ignorar o filtro, não deixamos o
             # relatório sair errado em silêncio.
+            self._so_abertos, self._fora_ao_reapurar = False, frozenset()
             self.lancamentos = relatorio.filtrar_periodo(brutos, ini, fim, log=self._log)
             self._log(f"{len(self.lancamentos)} lançamento(s) no período.")
             if not self.lancamentos:
@@ -1702,11 +1729,21 @@ class PagamentosDiaFrame(ttk.Frame):
         escolha = {relatorio.chave(n) for n in escolhidas}
         selecionados = [i for i in self.lancamentos
                         if relatorio.chave(relatorio.nome_da_conta(i)) in escolha]
+        antes = len(selecionados)
+        selecionados = [i for i in selecionados
+                        if str(i.get("id")) not in self._fora_ao_reapurar]
+        if len(selecionados) < antes:
+            self._log(f"[!] {antes - len(selecionados)} adiantado(s), já agendado(s) ou "
+                      "desmarcado(s) ficaram fora: eles só saem pela aba Pagamentos do dia.")
 
         a_pagar, pagos = relatorio.separar_pagos(selecionados)
         if pagos:
             self._log(f"\n{len(pagos)} já pago(s) no período"
                       + ("; incluídos." if opcoes["incluir_pagos"] else "; fora."))
+        if opcoes["incluir_pagos"] and self._so_abertos:
+            self._log("[!] Esta apuração veio da aba Pagamentos do dia, que lê só os em "
+                      "aberto: os já pagos NÃO estão aqui. Para incluí-los, clique em "
+                      "«Buscar» nesta aba.")
         if not opcoes["incluir_pagos"]:
             selecionados = a_pagar
         if not selecionados:
@@ -2057,9 +2094,12 @@ class PagamentosDiaFrame(ttk.Frame):
         escolhidos = self._janela_baixa(sep)
         if not escolhidos:
             return
-        fechar()
+        # ANTES de fechar o retorno: ocupado, a pessoa tenta de novo daqui a
+        # pouco sem ter de reler os arquivos do banco.
         if self.anx.avisar_se_ocupado("os Pagamentos do Dia", aba=self):
             return
+        fechar()
+        self._parar.clear()
         self.q.put(("botoes", "disabled"))
         self.worker = self.anx.submeter(
             "Pagamentos do Dia — baixar no Mais Controle",
@@ -2786,13 +2826,20 @@ class PagamentosDiaFrame(ttk.Frame):
                        "baixado agora."
                   ).pack(anchor="w", pady=px((0, 10)))
 
+        # O rodapé entra ANTES da lista: com dezenas de pagamentos ele saía
+        # pelo pé da tela e não havia como confirmar nem desistir.
+        rodape = ttk.Frame(moldura)
+        rodape.pack(side="bottom", fill="x", pady=px((14, 0)))
+        area = widgets.AreaRolavel(moldura)
+        area.moldura.pack(fill="both", expand=True)
+
         marcas = []
         for linha in sep.baixaveis:
             v = tk.BooleanVar(value=True)
             marcas.append((linha, v))
             quando = getattr(linha, "data_real", None)
             ttk.Checkbutton(
-                moldura, variable=v,
+                area, variable=v, command=lambda: contar(),
                 text=(f"{relatorio.brl(float(linha.valor)):>14}  "
                       f"{linha.favorecido[:34]:<34}  {linha.seu_numero}"
                       + (f"  ·  pago em {quando:%d/%m/%Y}" if quando else ""))
@@ -2801,10 +2848,10 @@ class PagamentosDiaFrame(ttk.Frame):
         # Os que o banco pagou e o app não sabe onde baixar. Ficam à vista de
         # propósito: são dinheiro que saiu e vai continuar em aberto no ERP.
         if sep.de_fora:
-            ttk.Label(moldura, style="Secao.TLabel", text="Ficam de fora"
+            ttk.Label(area, style="Secao.TLabel", text="Ficam de fora"
                       ).pack(anchor="w", pady=px((12, 2)))
             for linha, motivo in sep.de_fora:
-                ttk.Label(moldura, style="Apoio.TLabel", wraplength=px(620),
+                ttk.Label(area, style="Apoio.TLabel", wraplength=px(620),
                           justify="left",
                           text=(f"    {relatorio.brl(float(linha.valor))}  "
                                 f"{linha.favorecido[:30]} — {motivo}")
@@ -2816,11 +2863,23 @@ class PagamentosDiaFrame(ttk.Frame):
             escolha.extend(l for l, v in marcas if v.get())
             top.destroy()
 
-        rodape = ttk.Frame(moldura); rodape.pack(fill="x", pady=px((14, 0)))
-        widgets.Botao(rodape, "Baixar", papel="acao", command=confirmar
-                      ).pack(side="right")
+        b_baixar = widgets.Botao(rodape, "Baixar", papel="acao", command=confirmar)
+        b_baixar.pack(side="right")
         widgets.Botao(rodape, "Cancelar", papel="neutro", command=top.destroy
                       ).pack(side="right", padx=px((0, 8)))
+        total = ttk.Label(rodape, style="Apoio.TLabel")
+        total.pack(side="left")
+
+        def contar():
+            vao = [l for l, v in marcas if v.get()]
+            total.configure(text=f"{len(vao)} de {len(marcas)} pagamento(s) · "
+                                 f"{relatorio.brl(sum(float(l.valor) for l in vao))}")
+            b_baixar.configure(state="normal" if vao else "disabled")
+
+        contar()
+        top.geometry(f"{px(720)}x{px(min(640, 230 + 26 * (len(marcas) + len(sep.de_fora))))}")
+        top.minsize(px(560), px(300))
+        top.bind("<Escape>", lambda _e: top.destroy())
         top.grab_set()
         self.wait_window(top)
         return escolha
@@ -2841,7 +2900,11 @@ class PagamentosDiaFrame(ttk.Frame):
 
             self._log(f"\nBaixando {len(linhas)} pagamento(s) no Mais Controle...")
             resultados = baixa_erp.baixar(transporte, linhas,
-                                          datetime.date.today(), log=self._log)
+                                          datetime.date.today(), log=self._log,
+                                          parar=self._parar.is_set,
+                                          progresso=lambda n, t: self.q.put((
+                                              "status", f"Baixando {n} de {t} no Mais "
+                                                        "Controle...")))
             deram = [r for r in resultados if r.ok]
             falharam = [r for r in resultados if not r.ok]
             hosts = {r.host for r in resultados if r.host}
@@ -3284,6 +3347,7 @@ class PagamentosDiaFrame(ttk.Frame):
 
         destino = Path(self.v_pasta.get().strip() or ".")
         gerados, total_geral = [], 0.0
+        falhas: list[str] = []
         for conta, pagador in pagadores.items():
             marcados = [c for c in preparado[conta] if c.marcado and c.pode]
             if not marcados:
@@ -3302,6 +3366,8 @@ class PagamentosDiaFrame(ttk.Frame):
                 if problemas:
                     self._log(f"\n[!] {pagador.empresa}: o arquivo não passou na "
                               f"validação, nada foi gravado.\n{_rel_cnab(problemas)}")
+                    falhas.append(falha_da_remessa(
+                        pagador.empresa, marcados, "o arquivo não passou na validação"))
                     continue
                 # Uma pasta por conta pagadora. Misturados, os arquivos são
                 # parecidos demais — mesmo prefixo, NSA sequencial — e o erro
@@ -3332,6 +3398,7 @@ class PagamentosDiaFrame(ttk.Frame):
                 os.replace(provisorio, caminho)
             except Exception as e:
                 self._log(f"\n[!] {pagador.empresa}: {e}")
+                falhas.append(falha_da_remessa(pagador.empresa, marcados, e))
                 continue
 
             soma = sum(c.valor for c in marcados)
@@ -3342,6 +3409,10 @@ class PagamentosDiaFrame(ttk.Frame):
                       f"\n  {str(caminho).replace(chr(92), '/')}")
 
         self._registrar_o_que_ficou_de_fora(preparado)
+        if falhas:
+            # Só no Registro, a conta que falhou sumia atrás de "3 arquivos
+            # gravados" e o dia parecia completo (23/12/2026).
+            self.q.put(("remessa_falhou", (len(gerados), falhas)))
 
         if not gerados:
             self.q.put(("status", "Nenhum arquivo de remessa foi gravado."))
@@ -3365,8 +3436,9 @@ class PagamentosDiaFrame(ttk.Frame):
         self._log("\nAgora suba os arquivos no SicoobNet: Empresarial → Gestão em "
                   "Lote → IntegraLote → Gestão de arquivos CNAB. O app não "
                   "transmite: gerar é reversível, enviar não é.")
+        nao_sairam = f" · {len(falhas)} conta(s) SEM arquivo" if falhas else ""
         self.q.put(("status", f"{len(gerados)} arquivo(s) de remessa · "
-                              f"{relatorio.brl(total_geral)}"))
+                              f"{relatorio.brl(total_geral)}{nao_sairam}"))
         # "Contas sem remessa" do Início sai daqui: são as contas que TÊM
         # pagamento hoje e não viraram arquivo. É a única hora em que a
         # diferença existe — antes da remessa não há com o que comparar. A
@@ -3375,8 +3447,8 @@ class PagamentosDiaFrame(ttk.Frame):
         # e a menos ali seria o mesmo cartão dizendo duas coisas.
         auditoria.registrar(
             "Gerar remessa",
-            f"{len(gerados)} arquivo(s) · {relatorio.brl(total_geral)}",
-            aba="pag", resultado="ok",
+            f"{len(gerados)} arquivo(s) · {relatorio.brl(total_geral)}{nao_sairam}",
+            aba="pag", resultado="atencao" if falhas else "ok",
             # `total_remessa` e não `total`: o Início junta os números das
             # várias execuções da mesma aba, e "total" já é o do dia inteiro
             # que o passo 1 apurou. Com o mesmo nome, o valor da remessa
@@ -3539,7 +3611,7 @@ class PagamentosDiaFrame(ttk.Frame):
 
     # ----------------------------------------- vindo da aba "Pagamentos do dia"
     def receber_apuracao(self, leitura, desmarcados=(), *, hoje=None,
-                         resultado=None) -> None:
+                         resultado=None, fora_ao_reapurar=()) -> None:
         """A leitura que a aba "Pagamentos do dia" já fez vira o passo 2 daqui,
         e a conferência da remessa de sempre abre — sem ler o ERP de novo.
 
@@ -3554,7 +3626,9 @@ class PagamentosDiaFrame(ttk.Frame):
         `resultado` é o da tela do dia já com liberados/editados (entrega 2);
         `None` remonta como sempre. Com `resultado=`, os `desmarcados` NÃO são
         aplicados aqui: eles já têm de vir aplicados no resultado (quem o
-        monta passa os mesmos ids a `remontar`/`montar_registros`)."""
+        monta passa os mesmos ids a `remontar`/`montar_registros`).
+        `fora_ao_reapurar`: os adiantados e os já agendados em outro dia. Refazer
+        o passo 2 DAQUI não conhece essas travas, então eles ficam fora dele."""
         from conciliacao.models import sugerir_periodo
         if self.worker and not self.worker.done():
             messagebox.showinfo("Remessa", "Espere a rotina desta aba terminar.")
@@ -3576,6 +3650,8 @@ class PagamentosDiaFrame(ttk.Frame):
         self.titulos_sem_leitura = set(leitura.entradas.titulos_nao_lidos or ())
         self.alterados_na_leitura = set(getattr(leitura, "alterados", ()) or ())
         self.lancamentos = list(leitura.lancamentos)
+        self._fora_ao_reapurar = frozenset(str(i) for i in fora_ao_reapurar)
+        self._so_abertos = bool(getattr(leitura, "so_abertos", False))
         self.anexos = leitura.anexos
         self.overviews = leitura.overviews
         self.participantes = leitura.participantes

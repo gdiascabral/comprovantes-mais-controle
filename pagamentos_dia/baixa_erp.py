@@ -373,14 +373,27 @@ def baixar_uma(transporte, linha, quando: _dt.date, *, hosts=HOSTS,
 
 
 def baixar(transporte, linhas, quando: _dt.date, *, hosts=HOSTS,
-           log=print) -> list[Resultado]:
+           log=print, parar=lambda: False,
+           progresso=lambda feitos, total: None) -> list[Resultado]:
     """Baixa cada uma, em ordem, e devolve um resultado por pagamento.
 
     Uma baixa que falha não impede as seguintes: o dia tem quinze pagamentos e
     parar no terceiro deixaria doze pagos sem baixa, sem ninguém saber quais.
+
+    `parar()` é olhado só ENTRE dois pagamentos, nunca no meio de um: o que
+    começou termina. Os que não foram tentados voltam na lista como não
+    baixados, com esse motivo.
     """
     resultados = []
-    for linha in linhas:
+    linhas = list(linhas)
+    for n, linha in enumerate(linhas):
+        if parar():
+            log(f"  Parado a pedido: {len(linhas) - n} pagamento(s) não foram tentados.")
+            resultados += [Resultado(li.seu_numero, li.favorecido, False,
+                                     erro="não tentado: você clicou em Parar")
+                           for li in linhas[n:]]
+            break
+        progresso(n + 1, len(linhas))
         r = baixar_uma(transporte, linha, quando, hosts=hosts, log=log)
         resultados.append(r)
         log(f"  {'ok  ' if r.ok else 'FALHOU'} {linha.seu_numero} "

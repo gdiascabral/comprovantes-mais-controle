@@ -1136,7 +1136,8 @@ class AportesFrame(ttk.Frame):
                     "Confira no Mais Controle. Ele ENTROU?\n\n"
                     "Sim — entrou (não será lançado de novo)\n"
                     "Não — não entrou (será lançado agora)\n"
-                    "Cancelar — ainda não conferi (fica pulado)")
+                    "Cancelar — ainda não conferi (fica pulado)",
+                    default="cancel", icon="warning")
                 if resposta is True:
                     # A assinatura guardada já é a deste item: foi conferida.
                     self.criados[i_op].add(i_item)
@@ -1152,20 +1153,31 @@ class AportesFrame(ttk.Frame):
         if self._lista_travada():
             return
         self._resolver_incertos()
-        # Sem as operações que o `_t_lancar` vai recusar (rateio mudou): é
-        # este número que se compara depois com o Mais Controle.
+        # Só o que o `_t_lancar` vai de fato criar — sem os já criados, os
+        # incertos e as operações recusadas (rateio mudou): é este número que
+        # se compara depois com o Mais Controle.
         n, total = 0, 0
         for i_op, o in enumerate(self.operacoes):
             itens = expandir(o, self.entidades, self.subcontas, self.obra_padrao)
-            if self._marcas_conferem(i_op, itens):
-                n += len(itens)
-                total += o.valor
+            if not self._marcas_conferem(i_op, itens):
+                continue
+            fora = self.criados[i_op] | self.incertos[i_op]
+            somas = {}
+            for i_item, item in enumerate(itens):
+                if i_item not in fora:
+                    n += 1
+                    tipo = item["tipo_lancamento"]
+                    somas[tipo] = somas.get(tipo, 0) + item["valor"]
+            # Pagamento e recebimento são as duas pontas do MESMO dinheiro:
+            # somar os dois mostraria o dobro do aporte.
+            total += max(somas.values(), default=0)
         # Confirmação explícita: daqui em diante escreve no sistema, e desfazer
         # significa apagar lançamento por lançamento na tela do ERP.
         if not messagebox.askyesno(
                 "Confirmar",
                 f"Criar {n} lançamento(s) no Mais Controle, "
-                f"somando {widgets.brl(total)}?\n\nIsso escreve no sistema."):
+                f"somando {widgets.brl(total)}?\n\nIsso escreve no sistema.",
+                default="no"):
             return
         if self.anx.avisar_se_ocupado("os Aportes", aba=self):
             return

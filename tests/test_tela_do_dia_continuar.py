@@ -261,7 +261,7 @@ def test_pergunta_antes_de_continuar_e_o_nao_joga_fora(tela, monkeypatch, respos
     monkeypatch.setattr(m.messagebox, "askyesno",
                         lambda t, texto, default: perguntas.append(texto) or resposta)
     g = tela._guardada = _guardada(pronta=dt.datetime.now())
-    monkeypatch.setattr(m.dc, "guardada_que_serve", lambda guardada, p, agora: guardada)
+    monkeypatch.setattr(m.dc, "guardada_que_serve", lambda guardada, p, agora, ate=None: guardada)
     assert tela._perguntar_se_continua(PERIODO) is (g if resposta else None)
     assert tela._guardada is (g if resposta else None) and len(perguntas) == 1
 

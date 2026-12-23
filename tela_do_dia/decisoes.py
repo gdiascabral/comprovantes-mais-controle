@@ -433,8 +433,21 @@ def _data(texto: str, campo: str):
 
 
 def periodo_da_busca(txt_ini: str, txt_fim: str, sugerido, hoje):
-    """O período que o Buscar lê (pedido do dono, 22/10/2026: "já senti falta
+    """O período do DIA que o Buscar lê (`busca_do_dia` sem os adiantados)."""
+    return busca_do_dia(txt_ini, txt_fim, sugerido, hoje)[0]
+
+
+def busca_do_dia(txt_ini: str, txt_fim: str, sugerido, hoje):
+    """`(periodo, adiantar_ate)`: o que o Buscar lê (pedido do dono, 22/10/2026: "já senti falta
     de selecionar as datas aqui").
+
+    **ATÉ depois de hoje adianta boletos** (dono, 29/10/2026: "às vezes o
+    diretor pede para já adiantar os boletos que vão vencer nos próximos
+    dias"). O período do dia vai até HOJE (o dia de trabalho continua
+    sendo hoje: saldo, nuvem, aportes, Excel); de amanhã até o ATÉ
+    (`adiantar_ate`) só entra o que se paga por código de barras
+    (`leitura_do_dia.separar_adiantados`). ATÉ até hoje: `adiantar_ate` é
+    None e nada muda. DE depois de hoje vira hoje.
 
     - O que está nos campos vale; invertido, troca (como a Remessa/Retorno);
       data que não é dd/mm/aaaa levanta `ValueError` com o recado.
@@ -449,17 +462,66 @@ def periodo_da_busca(txt_ini: str, txt_fim: str, sugerido, hoje):
     from conciliacao.models import Periodo, sugerir_periodo
     atual = ((txt_ini or "").strip(), (txt_fim or "").strip())
     if sugerido is not None and atual == tuple(sugerido) and atual != textos_sugeridos(hoje):
-        return sugerir_periodo(hoje)
+        return sugerir_periodo(hoje), None
     ini, fim = _data(atual[0], "DE"), _data(atual[1], "ATÉ")
     ini, fim = min(ini, fim), max(ini, fim)
-    if fim > hoje:
-        raise ValueError(f"Não dá para buscar o futuro: o ATÉ ({fim:%d/%m/%Y}) é depois "
-                         f"de hoje ({hoje:%d/%m/%Y}).")
-    dias = (fim - ini).days + 1
+    # O teto vale para cada lado de hoje (23/12/2026): "vencidos do mês +
+    # adiantar até o dia 3" dava 41 dias e era recusado.
+    dias = (min(fim, hoje) - ini).days + 1
     if dias > MAXIMO_DE_DIAS:
         raise ValueError(f"O período tem {dias} dias; o máximo é {MAXIMO_DE_DIAS} dias. "
                          "Para mais, busque em partes.")
+    if (fim - hoje).days > MAXIMO_DE_DIAS:
+        raise ValueError(f"Dá para adiantar boletos até {MAXIMO_DE_DIAS} dias à frente: o ATÉ "
+                         f"máximo hoje é {hoje + _um_dia() * MAXIMO_DE_DIAS:%d/%m/%Y}.")
+    if fim > hoje:
+        return Periodo(min(ini, hoje), hoje), fim
+    return Periodo(ini, fim), None
+
+
+#: A aba PF paga à mão, pelo QR e pelo código da tela: nada vai sozinho ao
+#: banco. Por isso lê vencidos antigos e os próximos dias juntos (Gustavo,
+#: 23/12/2026: 01/11/2026 a 03/01/2027, filtrando por data no HTML).
+MAXIMO_DE_DIAS_PF = 92
+
+
+def periodo_das_pf(txt_ini: str, txt_fim: str, hoje):
+    """O período do HTML das PF: DE e ATÉ como escritos (invertidos, troca),
+    com o ATÉ no máximo `MAXIMO_DE_DIAS` à frente."""
+    from conciliacao.models import Periodo
+    ini, fim = _data((txt_ini or "").strip(), "DE"), _data((txt_fim or "").strip(), "ATÉ")
+    ini, fim = min(ini, fim), max(ini, fim)
+    dias = (fim - ini).days + 1
+    if dias > MAXIMO_DE_DIAS_PF:
+        raise ValueError(f"O período tem {dias} dias; o máximo é {MAXIMO_DE_DIAS_PF} dias. "
+                         "Para mais, gere em partes.")
+    if (fim - hoje).days > MAXIMO_DE_DIAS:
+        raise ValueError(f"O ATÉ máximo hoje é {hoje + _um_dia() * MAXIMO_DE_DIAS:%d/%m/%Y}.")
     return Periodo(ini, fim)
+
+
+def campos_de_outro_dia(atuais, escritos, dia_escrito, hoje) -> bool:
+    """Revisão de dinheiro (29/10/2026): o ATÉ no futuro que o app deixou
+    nos campos ao adiantar, com o app aberto de um dia para o outro, NÃO
+    vale no dia seguinte (releria ontem inteiro calado). True = os campos
+    ainda são os que o app escreveu, e num dia que não é hoje."""
+    return (escritos is not None and dia_escrito is not None and dia_escrito != hoje
+            and tuple(atuais) == tuple(escritos))
+
+
+def frase_dos_adiantados(periodo, adiantar_ate) -> str:
+    """O que o Buscar avisa ao adiantar (vazio sem adiantados)."""
+    if adiantar_ate is None:
+        return ""
+    amanha = periodo.fim + _um_dia()
+    return (f"Adiantando boletos: de {periodo.inicio:%d/%m} a {periodo.fim:%d/%m} tudo, e de "
+            f"{amanha:%d/%m} a {adiantar_ate:%d/%m} só o que se paga por código de barras "
+            "(boleto, guia, conta de consumo). Eles entram no dia de hoje.")
+
+
+def _um_dia():
+    import datetime as _dt
+    return _dt.timedelta(days=1)
 
 
 def pergunta_saldo_de_agora(periodo, lido_em, acao: str = "Gerar") -> str:
@@ -472,7 +534,7 @@ def pergunta_saldo_de_agora(periodo, lido_em, acao: str = "Gerar") -> str:
     return f"O saldo é o de agora, não o de {periodo.fim:%d/%m}. {acao} mesmo assim?"
 
 
-def periodo_na_tela(periodo, hoje=None) -> str:
+def periodo_na_tela(periodo, hoje=None, adiantar_ate=None) -> str:
     """O texto do período lido. Sem aviso de feriado: sem calendário não há
     como saber quando avisar ("o dia útil anterior ficou fora" vale em todo
     dia útil, e aviso que aparece sempre é ruído) — com o campo de datas
@@ -485,6 +547,9 @@ def periodo_na_tela(periodo, hoje=None) -> str:
         texto += (f" · dia de trabalho {periodo.fim:%d/%m}: os saldos (sistema e Sicoob) "
                   f"são os de agora, não os de {periodo.fim:%d/%m}; o Sicoob não é lido — "
                   "confira antes do Excel e dos aportes")
+    if adiantar_ate is not None and adiantar_ate > periodo.fim:
+        texto += (f" + boletos adiantados até {adiantar_ate:%d/%m} (já somam no a pagar "
+                  "e no aporte)")
     return texto
 
 
@@ -571,12 +636,14 @@ class LeituraGuardada:
     pronta_em: object            # datetime do fim da leitura dos pagamentos
 
 
-def guardada_que_serve(guardada, periodo, agora):
+def guardada_que_serve(guardada, periodo, agora, adiantar_ate=None):
     """A `guardada` se dá para continuar dela, senão None: o mesmo período,
     do mesmo dia e com no máximo `VALIDADE_DA_GUARDADA_MIN` minutos. Relógio
     que voltou atrás também não serve."""
     if guardada is None or guardada.periodo != periodo:
         return None
+    if getattr(guardada.leitura, "adiantar_ate", None) != adiantar_ate:
+        return None                      # outro ATÉ futuro = outros boletos
     if guardada.pronta_em.date() != agora.date():
         return None
     idade = (agora - guardada.pronta_em).total_seconds()
@@ -684,3 +751,43 @@ def gravar_dias_em_aberto(base, dias, chave: str = "dias_em_aberto") -> None:
         (base / ARQ_PREFERENCIAS_DO_DIA).write_text(json.dumps(dados), encoding="utf-8")
     except OSError:
         pass
+
+
+# ------------------------------------------------- onde a leitura está
+class Andamento:
+    """O rodapé da leitura longa: "Etapa 2 de 7 · anexos e detalhes · 120 de
+    287 · 1 min 20 s". Antes o texto era só "Lendo... 120/287", que voltava a
+    zero a cada etapa e não dizia quanto faltava (23/12/2026).
+
+    `texto()` é "" quando não há etapa correndo: aí vale o status de sempre."""
+
+    def __init__(self, etapas, relogio=None):
+        import time as _t
+        self._etapas, self._relogio = tuple(etapas), relogio or _t.monotonic
+        self._comeco, self._nome, self._feito = None, "", None
+
+    def ligar(self, sim) -> None:
+        self._comeco, self._nome, self._feito = (self._relogio() if sim else None), "", None
+
+    def etapa(self, nome) -> None:
+        self._nome, self._feito = nome, None
+
+    def feito(self, quantos, total) -> None:
+        self._feito = (quantos, total)
+
+    def texto_livre(self, _texto) -> None:
+        """Um status escrito à mão ("Lendo os saldos...") encerra a etapa."""
+        self._nome, self._feito = "", None
+
+    def texto(self) -> str:
+        if self._comeco is None or not self._nome:
+            return ""
+        partes = []
+        if self._nome in self._etapas:
+            partes.append(f"Etapa {self._etapas.index(self._nome) + 1} de {len(self._etapas)}")
+        partes.append(self._nome)
+        if self._feito and self._feito[1]:
+            partes.append(f"{self._feito[0]} de {self._feito[1]}")
+        seg = int(self._relogio() - self._comeco)
+        partes.append(f"{seg // 60} min {seg % 60:02d} s" if seg >= 60 else f"{seg} s")
+        return " · ".join(partes)

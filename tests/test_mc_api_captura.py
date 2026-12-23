@@ -128,6 +128,18 @@ def test_o_filtro_que_ficou_na_tela_NAO_estreita_a_leitura():
     assert p["organizationUnitId"] == "99"
 
 
+def test_filtro_desconhecido_da_tela_nao_passa_para_a_lista():
+    """Buscas de 18 e 21/12/2026 voltaram com 0 e 2 lançamentos num mês de
+    ~2.300: filtro que não está em `FILTROS_NEUTROS` passava calado."""
+    api, pagina = _api_com_url_capturada()
+    url, headers = api._req_pagos
+    api._req_pagos = (url + "&paidToId=123&searchTerm=abc", headers)
+    api.listar_a_pagar("2026-09-01", "2026-10-31", log=lambda _m: None, so_abertos=True)
+    p = dict(_parametros(pagina.pedidas[0]))
+    assert "paidToId" not in p and "searchTerm" not in p
+    assert p["type"] == "PENDING" and p["organizationUnitId"] == "99"
+
+
 def test_nenhum_parametro_sai_repetido_na_query():
     """Chave duplicada na query é o ERP escolhendo qual vale — e ele pode
     escolher a da tela. `dict()` esconderia isso: a conta tem de ser feita na
